@@ -489,29 +489,46 @@ final class SwitcherModel: ObservableObject {
     /// word with a typo or two counts, ranked below everything without one.
     private static func match(_ terms: [[Character]], title: [Character], app: [Character]) -> (score: Int, hits: Set<Int>)? {
         let titleFirst = Fuzzy.Text(title + [" "] + app)
-        var appFirst: Fuzzy.Text?
+        var appFirstText: Fuzzy.Text?
+        /// `term` read as the app's name and then the title's, in `titleFirst`'s positions.
+        func appFirst(_ term: [Character]) -> Fuzzy.Match? {
+            guard term.count >= minimumAppFirstTerm else { return nil }
+            let text = appFirstText ?? Fuzzy.Text(app + [" "] + title)
+            appFirstText = text
+            guard let match = Fuzzy.match(term, in: text), readsAppThenTitle(match, of: text, before: app.count) else { return nil }
+            return Fuzzy.Match(score: match.score,
+                               positions: match.positions.map { $0 < app.count ? title.count + 1 + $0 : $0 - app.count - 1 })
+        }
         var score = 0
         var hits = Set<Int>()
         for term in terms {
-            if let match = Fuzzy.match(term, in: titleFirst) {
-                score += match.score
-                hits.formUnion(match.positions)
-                continue
-            }
-            if term.count >= minimumAppFirstTerm {
-                let text = appFirst ?? Fuzzy.Text(app + [" "] + title)
-                appFirst = text
-                if let match = Fuzzy.match(term, in: text), readsAppThenTitle(match, of: text, before: app.count) {
-                    score += match.score
-                    hits.formUnion(match.positions.map { $0 < app.count ? title.count + 1 + $0 : $0 - app.count - 1 })
-                    continue
-                }
-            }
-            guard let match = Fuzzy.typoMatch(term, in: titleFirst) else { return nil }
+            let match = Fuzzy.match(term, in: titleFirst) ?? appFirst(term) ?? Fuzzy.typoMatch(term, in: titleFirst)
+                ?? leavingOutOne(term, appName: app, appFirst)
+            guard let match else { return nil }
             score += match.score
             hits.formUnion(match.positions)
         }
         return (score, hits)
+    }
+
+    /// For a term that matches nothing even with a typo in one of its words: the best `appFirst` reading of it with one
+    /// letter left out, never the first, for an extra or wrong letter in an app's name run into a title, as in "cfrwebshop"
+    /// for "crwebshop" (a webshop window in Cursor). Only for terms of five or more letters whose first letter starts a word
+    /// of `appName`, and scored as a typo.
+    private static func leavingOutOne(_ term: [Character], appName: [Character],
+                                      _ appFirst: ([Character]) -> Fuzzy.Match?) -> Fuzzy.Match? {
+        guard term.count > Fuzzy.minimumTypoTerm else { return nil }
+        let first = Fuzzy.normalized(term[0])
+        guard appName.indices.contains(where: { index in
+            Fuzzy.normalized(appName[index]) == first && (index == 0 || !appName[index - 1].isLetter)
+        }) else { return nil }
+        var best: Fuzzy.Match?
+        for index in 1 ..< term.count {
+            var shorter = term
+            shorter.remove(at: index)
+            if let match = appFirst(shorter), match.score > best?.score ?? Int.min { best = match }
+        }
+        return best.map { Fuzzy.Match(score: Fuzzy.typoScoreBase + $0.score, positions: $0.positions) }
     }
 
     /// Whether `match`, in `text` that's an app name of `length` characters, a space and a title, reads as the app's
@@ -571,6 +588,22 @@ final class SwitcherModel: ObservableObject {
             } else if let typo = Fuzzy.typoMatch(term, in: tab.addressText, allowedStart: outsideTopLevelDomain) {
                 score += typo.score
                 subtitleHits.formUnion(typo.positions.filter { $0 < domainLength })
+            } else if let typo = Self.leavingOutOne(term, appName: Array(tab.browserName), { shorter in
+                let nameLength = tab.browserName.count
+                guard shorter.count >= Self.minimumAppFirstTerm, let match = Fuzzy.match(shorter, in: tab.browserFirstText),
+                      Self.readsAppThenTitle(match, of: tab.browserFirstText, before: nameLength) else { return nil }
+                // In nameText's positions: the title, a space, then the browser name.
+                return Fuzzy.Match(score: match.score,
+                                   positions: match.positions.map { $0 < nameLength ? titleLength + 1 + $0 : $0 - nameLength - 1 })
+            }) {
+                score += typo.score
+                for position in typo.positions {
+                    if position < titleLength {
+                        titleHits.insert(position)
+                    } else if position > titleLength {
+                        subtitleHits.insert(position - titleLength - 1 + tab.browserNameOffset)
+                    }
+                }
             } else {
                 return nil
             }
