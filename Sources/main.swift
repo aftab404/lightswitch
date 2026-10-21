@@ -156,21 +156,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     private func confirm(_ item: WindowItem) {
+        recordCurrentTab()
         hide()
         WindowList.focus(item)
     }
 
     private func switchTo(_ tab: BrowserTab, window: WindowItem?) {
+        recordCurrentTab()
         hide()
         BrowserTabs.select(tab) {
             // Once the browser has put the tab's window in front of its others, so its front window is that one.
-            WindowList.focus(window ?? WindowList.frontWindow(of: tab.pid))
+            let window = window ?? WindowList.frontWindow(of: tab.pid)
+            WindowList.focus(window)
+            WindowList.visited(VisitedTab(tab), in: window)
         }
     }
 
     private func open(_ app: InstalledApp) {
+        recordCurrentTab()
         hide()
         InstalledApps.open(app)
+    }
+
+    /// Before you leave a tab, notes its address, which finds it again if its page changes its title meanwhile.
+    private func recordCurrentTab() {
+        guard let (window, tab) = model.currentTab else { return }
+        WindowList.visited(VisitedTab(tab), in: window)
     }
 
     // The panel stays open while windows and tabs close, so several can be closed in a row.
@@ -194,8 +205,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     private func close(_ tab: BrowserTab) {
         let opening = model.showCount
+        let window = model.window(of: tab)
         BrowserTabs.close(tab) { [weak self] tabs in
-            if tabs == nil { NSSound.beep() }
+            if tabs == nil { NSSound.beep() } else { WindowList.closed(VisitedTab(tab), of: tab.pid, in: window) }
             guard let self, self.panel.isVisible, self.model.showCount == opening else { return }
             guard let tabs else {
                 self.model.closeEnded(tab.id)

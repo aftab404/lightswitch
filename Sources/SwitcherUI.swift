@@ -82,7 +82,11 @@ final class SwitcherModel: ObservableObject {
     private static let maxOtherTabs = 10
 
     @Published var query = "" {
-        didSet { if query != oldValue { refilter() } }
+        didSet {
+            guard query != oldValue else { return }
+            selectionMovedByUser = true
+            refilter()
+        }
     }
     /// Matching windows and browser tabs, then matching apps that aren't running.
     @Published private(set) var results: [Result] = []
@@ -127,6 +131,9 @@ final class SwitcherModel: ObservableObject {
     /// Rows whose window or tab is being closed, so pressing ⌘W on one again doesn't close another tab at the same
     /// address.
     private var closing: Set<String> = []
+    /// Whether the user has typed or moved the selection since the panel opened. Until then it follows where they were
+    /// before, which can be a tab that's only listed once its browser's tabs arrive.
+    private var selectionMovedByUser = false
 
     // Must mirror SwitcherView's layout: each section below the search bar adds a 1pt separator.
     var height: CGFloat {
@@ -155,6 +162,7 @@ final class SwitcherModel: ObservableObject {
         tabWindowRows = [:]
         closing = []
         items = []
+        selectionMovedByUser = false
         showCount += 1
     }
 
@@ -164,21 +172,51 @@ final class SwitcherModel: ObservableObject {
         tabs[pid] = browserTabs
         matchTabWindows()
         refilter()
-        // The list can be up already. Keep its selected row selected, except at the top of a search, which stays on
-        // the best match.
-        guard let selected, query.isEmpty || position > 0 else { return }
+        // The list can be up already. Until the user types or moves, the selection is where they were before, which
+        // can be one of these tabs. After that it stays on its row, except at the top of a search, which stays on the
+        // best match.
+        guard selectionMovedByUser, let selected, query.isEmpty || position > 0 else { return }
         selection = row(of: selected) ?? min(position, max(results.count - 1, 0))
     }
 
     /// Where `row` is in `results` now. A window that's listed as its tabs now is there as its current tab.
     private func row(of row: Result) -> Int? {
         if let index = results.firstIndex(where: { $0.id == row.id }) { return index }
-        guard case .window(let item) = row.target,
-              let window = tabWindowRows[item.pid]?.first(where: { $0.value.id == item.id })?.key else { return nil }
+        guard case .window(let item) = row.target, let window = windowOrder(of: item) else { return nil }
         return results.firstIndex {
             guard case .tab(let tab) = $0.target else { return false }
             return tab.pid == item.pid && tab.windowOrder == window && tab.isActive
         }
+    }
+
+    /// The browser window `item` is, as `BrowserTab.windowOrder`, if its tabs were read.
+    private func windowOrder(of item: WindowItem) -> Int? {
+        tabWindowRows[item.pid]?.first(where: { $0.value.id == item.id })?.key
+    }
+
+    /// The tabs of the browser window `item` is, if they were read.
+    private func tabs(of item: WindowItem) -> [BrowserTab]? {
+        windowOrder(of: item).map { window in (tabs[item.pid] ?? []).filter { $0.windowOrder == window } }
+    }
+
+    /// The tab you're on, if you're in a browser window whose tabs were read.
+    var currentTab: (window: WindowItem, tab: BrowserTab)? {
+        guard let current = items.first(where: \.isCurrent), let tab = tabs(of: current)?.first(where: \.isActive) else { return nil }
+        return (current, tab)
+    }
+
+    /// Where you were before where you are now, if that's a tab: one you were on in the window you're in, or in the
+    /// window you came from, the tab you left it on. One that's gone, or whose page has changed its title, doesn't count.
+    private func previousTab() -> BrowserTab? {
+        if let current = items.first(where: \.isCurrent), let currentTabs = tabs(of: current) {
+            for visited in current.visitedTabs {
+                if let tab = visited.find(in: currentTabs), !tab.isActive { return tab }
+            }
+        }
+        // The tab you left the window you came from on. If its page has changed its title since, it isn't found, but
+        // it's still that window's current tab, which is the window's own row.
+        guard let previous = items.first(where: \.isPrevious), let visited = previous.visitedTabs.first else { return nil }
+        return tabs(of: previous).flatMap { visited.find(in: $0) }
     }
 
     /// Pairs the browsers' window rows with the windows their tabs are in, by title.
@@ -205,6 +243,7 @@ final class SwitcherModel: ObservableObject {
 
     func move(_ delta: Int) {
         guard !results.isEmpty else { return }
+        selectionMovedByUser = true
         selection = (selection + delta + results.count) % results.count
     }
 
@@ -217,7 +256,7 @@ final class SwitcherModel: ObservableObject {
         }
     }
 
-    private func window(of tab: BrowserTab) -> WindowItem? {
+    func window(of tab: BrowserTab) -> WindowItem? {
         tabWindowRows[tab.pid]?[tab.windowOrder]
     }
 
@@ -328,22 +367,30 @@ final class SwitcherModel: ObservableObject {
 
         if terms.isEmpty {
             firstAppIndex = nil
-            // Each browser window as its tabs, the current one (the window's own row) first. Windows of a browser that
-            // have no row here, like ones on another Space, go after its last row.
+            // Each browser window as its tabs, the current one (the window's own row) first, then the one you were on
+            // before it if that was in this window too. Windows of a browser that have no row here, like ones on
+            // another Space, go after its last row.
+            let previousTab = previousTab()
+            var previousTabRow: Int?
             var rows: [Result] = []
             var itemRows: [Int] = [] // where each item's rows start
             var listedWindows: [pid_t: Set<Int>] = [:]
             func list(window: Int, of pid: pid_t) {
                 let windowTabs = (tabs[pid] ?? []).filter { $0.windowOrder == window }
                 let badge = tabWindowRows[pid]?[window]?.badge
-                rows += (windowTabs.filter(\.isActive) + windowTabs.filter { !$0.isActive }).map { Result($0, badge: badge) }
+                let visited = windowTabs.filter { !$0.isActive && $0.id == previousTab?.id }
+                let others = windowTabs.filter { !$0.isActive && $0.id != previousTab?.id }
+                for tab in windowTabs.filter(\.isActive) + visited + others {
+                    if tab.id == previousTab?.id { previousTabRow = rows.count }
+                    rows.append(Result(tab, badge: badge))
+                }
                 listedWindows[pid, default: []].insert(window)
             }
             for (index, item) in items.enumerated() {
                 itemRows.append(rows.count)
                 if !isListedAsTabs(item) {
                     rows.append(Result(item))
-                } else if let window = tabWindowRows[item.pid]?.first(where: { $0.value.id == item.id })?.key {
+                } else if let window = windowOrder(of: item) {
                     list(window: window, of: item.pid)
                 }
                 guard let browserTabs = tabs[item.pid], !items[(index + 1)...].contains(where: { $0.pid == item.pid }) else { continue }
@@ -352,11 +399,12 @@ final class SwitcherModel: ObservableObject {
                 }
             }
             results = rows
-            // The window you were in before this one. Not knowing it yet (just after launch), if the top window is the
-            // one you're already in, default to the one below it. It isn't when, say, the desktop has focus or a
-            // floating window from another app sits on top.
+            // Where you were before this: a tab, or the window you were in before this one. Not knowing that yet (just
+            // after launch), if the top window is the one you're already in, default to the one below it. It isn't
+            // when, say, the desktop has focus or a floating window from another app sits on top.
             let previous = items.firstIndex(where: \.isPrevious) ?? (items.count > 1 && items[0].pid == currentAppPID ? 1 : 0)
-            selection = itemRows.indices.contains(previous) ? min(itemRows[previous], max(rows.count - 1, 0)) : 0
+            selection = previousTabRow
+                ?? (itemRows.indices.contains(previous) ? min(itemRows[previous], max(rows.count - 1, 0)) : 0)
         } else {
             // Equal scores keep windows in stacking order. A browser's tabs go where its front window is,
             // the ones their windows show first.

@@ -99,6 +99,11 @@ struct WindowItem: Identifiable {
     var windowID: CGWindowID = 0
     /// The window you were in before the one you're in now, which the switcher preselects.
     var isPrevious = false
+    /// The window you're in.
+    var isCurrent = false
+    /// For a browser window, the tabs you were on in it, most recent first: in the window you're in, the ones since you
+    /// came from the previous window; in that one, the tab you left it on.
+    var visitedTabs: [VisitedTab] = []
 
     var displayTitle: String { title.isEmpty ? appName : title }
 
@@ -160,7 +165,8 @@ enum WindowList {
         // The panel never activates Lightswitch, so the frontmost app is still the one you're in.
         let frontmost = NSWorkspace.shared.frontmostApplication.flatMap { $0.processIdentifier == getpid() ? nil : $0 }
         if let frontmost { watchWindows(of: frontmost) } // in case that failed when it was activated
-        let visited = visits
+        let readsTab = frontmost.map(BrowserTabs.isBrowser) ?? false
+        let visited = history
         let isTrusted = Accessibility.isTrusted
 
         DispatchQueue.global(qos: .userInteractive).async {
@@ -174,8 +180,8 @@ enum WindowList {
                 lock.unlock()
             }
             var items = arrange(perApp, of: apps, stacking: stacking)
-            let current = isTrusted ? frontmost.flatMap { windowYoureIn(of: $0.processIdentifier) } : nil
-            markPrevious(in: &items, current: current?.windowID, visited: visited, apps: apps)
+            let current = isTrusted ? frontmost.flatMap { windowYoureIn(of: $0.processIdentifier, readsTab: readsTab) } : nil
+            visited.markPrevious(in: &items, current: current?.windowID) { unlistedRow(for: $0, apps: apps) }
 
             DispatchQueue.main.async {
                 if let current { remember(current) }
@@ -358,25 +364,125 @@ enum WindowList {
 
 // MARK: The window you came from
 
-extension WindowList {
-    /// A window you were in.
-    private struct Visit {
+/// Where you've been, most recent first: windows, and in browser windows the tabs you were on, so a window can come up
+/// once for each of its tabs. Plain bookkeeping, kept apart so it can be tried out without other apps.
+struct VisitHistory {
+    struct Visit {
         let pid: pid_t
         let windowID: CGWindowID
-        let element: AXUIElement
+        var element: AXUIElement
+        /// The tab a browser window was on. nil for other windows, and when it couldn't be told.
+        var tab: VisitedTab?
     }
 
-    /// The windows you've been in, most recent first.
-    private static var visits: [Visit] = []
+    /// At most this many windows are remembered, each with at most `tabsPerWindow` of its tabs. Every page a tab loads
+    /// counts as a tab here (it changes the window's title), as does a page changing its own title.
+    static let windows = 10
+    static let tabsPerWindow = 20
+
+    private(set) var visits: [Visit] = []
+
+    /// Notes that you're at `visit` now. Being somewhere again moves it up rather than adding it twice.
+    mutating func record(_ visit: Visit) {
+        var visit = visit
+        if let index = visits.firstIndex(where: { $0.windowID == visit.windowID && Self.isSameTab($0.tab, visit.tab) }) {
+            let earlier = visits.remove(at: index)
+            if let earlierTab = earlier.tab, var tab = visit.tab {
+                // Accessibility only says the title: keep the address Lightswitch knew. Its title has the browser's name
+                // after the tab's, which tells tabs apart better, so keep that too.
+                tab.url = tab.url ?? earlierTab.url
+                if earlierTab.title.hasPrefix(tab.title + " - ") { tab.title = earlierTab.title }
+                visit.tab = tab
+            } else if visit.tab == nil {
+                visit.tab = earlier.tab
+            }
+        }
+        visits.insert(visit, at: 0)
+
+        var counts: [CGWindowID: Int] = [:]
+        visits = visits.filter { visit in
+            let count = counts[visit.windowID, default: 0]
+            guard count < Self.tabsPerWindow, count > 0 || counts.count < Self.windows else { return false }
+            counts[visit.windowID] = count + 1
+            return true
+        }
+    }
+
+    private static func isSameTab(_ a: VisitedTab?, _ b: VisitedTab?) -> Bool {
+        guard let a, let b else { return true }
+        return a.isSame(as: b)
+    }
+
+    mutating func forget(pid: pid_t) {
+        visits.removeAll { $0.pid == pid }
+    }
+
+    /// Forgets being on `tab`, which was closed, in `window` if known, so the visit before it counts instead.
+    mutating func forget(_ tab: VisitedTab, of pid: pid_t, in window: CGWindowID?) {
+        visits.removeAll { $0.pid == pid && (window == nil || $0.windowID == window) && $0.tab?.isSame(as: tab) == true }
+    }
+
+    /// Moves the last window you were in, other than `current`, to just below it and marks it to be preselected, with
+    /// the tab you left it on. Windows closed or put away since are passed over. One the list doesn't have, such as
+    /// another window of the same app on another Space, comes from `unlisted`. The window you're in is marked too, with
+    /// the tabs you were on in it since you came from that window: the switcher preselects one of those instead if it
+    /// can still find it.
+    func markPrevious(in items: inout [WindowItem], current: CGWindowID?, unlisted: (Visit) -> WindowItem?) {
+        var currentTabs: [VisitedTab] = []
+        var previous: (item: WindowItem, listed: Int?)?
+        var passedOver = Set<CGWindowID>() // a window comes up once for each of its tabs
+        for visit in visits {
+            if visit.windowID == current {
+                if let tab = visit.tab { currentTabs.append(tab) }
+                continue
+            }
+            guard passedOver.insert(visit.windowID).inserted else { continue }
+            let listed = items.firstIndex { $0.windowID == visit.windowID }
+            guard var item = listed.map({ items[$0] }) ?? unlisted(visit), !item.isMinimized, !item.isAppHidden else { continue }
+            item.isPrevious = true
+            item.visitedTabs = visit.tab.map { [$0] } ?? []
+            previous = (item, listed)
+            break
+        }
+        if let index = current.flatMap({ id in items.firstIndex { $0.windowID == id } }) {
+            items[index].isCurrent = true
+            items[index].visitedTabs = currentTabs
+        }
+        guard let previous else { return }
+        if let listed = previous.listed { items.remove(at: listed) }
+        let below = current.flatMap { id in items.firstIndex { $0.windowID == id } }.map { $0 + 1 } ?? 0
+        items.insert(previous.item, at: below)
+    }
+}
+
+extension WindowList {
+    private static var history = VisitHistory()
     private static var observers: [pid_t: AXObserver] = [:]
+    /// The window of each browser whose title is watched: the one you were in last. Its title follows its current tab,
+    /// so a change there is you switching tabs, or the page changing its own title, which the switcher sorts out.
+    private static var titleWatched: [pid_t: AXUIElement] = [:]
     private static var pendingVisit: DispatchWorkItem?
+    private static var pendingSince = Date.distantPast
+
+    /// Lightswitch switched to `tab` in `window`, or read that it's the tab you're on there. Unlike Accessibility, it
+    /// knows the tab's address, which finds the tab again after its page changes its title.
+    static func visited(_ tab: VisitedTab, in window: WindowItem) {
+        guard Accessibility.isTrusted, let element = window.element, window.windowID != 0 else { return }
+        remember(VisitHistory.Visit(pid: window.pid, windowID: window.windowID, element: element, tab: tab))
+    }
+
+    /// `tab` was closed from the switcher.
+    static func closed(_ tab: VisitedTab, of pid: pid_t, in window: WindowItem?) {
+        history.forget(tab, of: pid, in: window.flatMap { $0.windowID == 0 ? nil : $0.windowID })
+    }
 
     /// Hears when the app's focused or main window changes, so switching between its windows counts too.
     private static func watchWindows(of app: NSRunningApplication) {
         let pid = app.processIdentifier
         guard observers[pid] == nil, pid != getpid(), app.activationPolicy == .regular, Accessibility.isTrusted else { return }
         var observer: AXObserver?
-        guard AXObserverCreate(pid, { _, _, _, _ in WindowList.recordVisitSoon() }, &observer) == .success,
+        guard AXObserverCreate(pid, { _, element, notification, _ in WindowList.windowChanged(element, notification) },
+                               &observer) == .success,
               let observer else { return }
         let axApp = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(axApp, 0.3)
@@ -389,33 +495,63 @@ extension WindowList {
         observers[pid] = observer
     }
 
+    /// Hears when a browser window you're in changes its title, which it does when you switch tabs in it.
+    private static func watchTitle(of visit: VisitHistory.Visit) {
+        guard let observer = observers[visit.pid] else { return }
+        if let watched = titleWatched[visit.pid] {
+            if CFEqual(watched, visit.element) { return }
+            AXObserverRemoveNotification(observer, watched, kAXTitleChangedNotification as CFString)
+            titleWatched[visit.pid] = nil
+        }
+        let result = AXObserverAddNotification(observer, visit.element, kAXTitleChangedNotification as CFString, nil)
+        if result == .success || result == .notificationAlreadyRegistered { titleWatched[visit.pid] = visit.element }
+    }
+
+    private static func windowChanged(_ element: AXUIElement, _ notification: CFString) {
+        // A browser window you were in can change its title after you've gone to another app.
+        if notification as String == kAXTitleChangedNotification {
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(element, &pid) == .success,
+                  pid == NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        }
+        recordVisitSoon()
+    }
+
     private static func stopWatchingWindows(of pid: pid_t) {
         if let observer = observers.removeValue(forKey: pid) {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         }
-        visits.removeAll { $0.pid == pid }
+        titleWatched[pid] = nil
+        history.forget(pid: pid)
     }
 
-    /// Notes the window you're in once a switch has settled, so its in-between states don't count.
+    /// Notes where you are once a switch has settled, so its in-between states don't count. A page that keeps changing
+    /// its title can't put that off for more than half a second.
     private static func recordVisitSoon() {
-        pendingVisit?.cancel()
+        if pendingVisit != nil {
+            guard Date().timeIntervalSince(pendingSince) < 0.5 else { return } // it's due as it is
+            pendingVisit?.cancel()
+        } else {
+            pendingSince = Date()
+        }
         let work = DispatchWorkItem {
+            pendingVisit = nil
             guard Accessibility.isTrusted, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid(),
-                  let visit = windowYoureIn(of: app.processIdentifier) else { return }
+                  let visit = windowYoureIn(of: app.processIdentifier, readsTab: BrowserTabs.isBrowser(app)) else { return }
             remember(visit)
         }
         pendingVisit = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
-    private static func remember(_ visit: Visit) {
-        visits.removeAll { $0.windowID == visit.windowID }
-        visits.insert(visit, at: 0)
-        if visits.count > 10 { visits.removeLast() }
+    private static func remember(_ visit: VisitHistory.Visit) {
+        history.record(visit)
+        if visit.tab != nil { watchTitle(of: visit) }
     }
 
-    /// The app's focused window, or its main window while a panel or the like has focus.
-    private static func windowYoureIn(of pid: pid_t) -> Visit? {
+    /// The app's focused window, or its main window while a panel or the like has focus. With `readsTab`, for a
+    /// browser, its title too, which says which tab it's on.
+    private static func windowYoureIn(of pid: pid_t, readsTab: Bool) -> VisitHistory.Visit? {
         let axApp = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(axApp, 0.3)
         for name in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
@@ -426,28 +562,15 @@ extension WindowList {
             guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole else { continue }
             var windowID: CGWindowID = 0
             _AXUIElementGetWindow(window, &windowID)
-            if windowID != 0 { return Visit(pid: pid, windowID: windowID, element: window) }
+            guard windowID != 0 else { continue }
+            let title = readsTab ? attribute(window, kAXTitleAttribute) as? String ?? "" : ""
+            return VisitHistory.Visit(pid: pid, windowID: windowID, element: window,
+                                      tab: title.isEmpty ? nil : VisitedTab(title: title))
         }
         return nil
     }
 
-    /// Moves the last window you were in, other than `current`, to just below it and marks it to be preselected.
-    /// Windows closed or put away since are passed over. One the list doesn't have, such as another window of the
-    /// same app on another Space, is added: its element still reaches it.
-    private static func markPrevious(in items: inout [WindowItem], current: CGWindowID?, visited: [Visit], apps: [AppInfo]) {
-        for visit in visited where visit.windowID != current {
-            let listed = items.firstIndex { $0.windowID == visit.windowID }
-            guard var previous = listed.map({ items[$0] }) ?? unlistedRow(for: visit, apps: apps),
-                  !previous.isMinimized, !previous.isAppHidden else { continue }
-            if let listed { items.remove(at: listed) }
-            previous.isPrevious = true
-            let below = current.flatMap { id in items.firstIndex { $0.windowID == id } }.map { $0 + 1 } ?? 0
-            items.insert(previous, at: below)
-            return
-        }
-    }
-
-    private static func unlistedRow(for visit: Visit, apps: [AppInfo]) -> WindowItem? {
+    private static func unlistedRow(for visit: VisitHistory.Visit, apps: [AppInfo]) -> WindowItem? {
         guard let app = apps.first(where: { $0.pid == visit.pid }) else { return nil } // quit since
         AXUIElementSetMessagingTimeout(visit.element, 0.3)
         // Closed since? Closing a window usually invalidates its element; it's never ordered in any more.

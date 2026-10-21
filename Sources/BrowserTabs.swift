@@ -93,6 +93,44 @@ struct BrowserTab {
     #endif
 }
 
+/// A tab you were on, as Lightswitch saw it: by its window's title from Accessibility, which follows the current tab
+/// ("Inbox - Google Chrome"), or by the tab's own title and address when Lightswitch switched to it or read it.
+struct VisitedTab {
+    var title: String
+    var url: String?
+
+    init(title: String, url: String? = nil) {
+        self.title = title
+        self.url = url
+    }
+
+    init(_ tab: BrowserTab) {
+        self.init(title: tab.title, url: tab.url)
+    }
+
+    /// Whether `other` is the same tab, seen at another time.
+    func isSame(as other: VisitedTab) -> Bool {
+        if let url, let otherURL = other.url { return url == otherURL }
+        return Self.fit(title, tabTitle: other.title) != nil || Self.fit(other.title, tabTitle: title) != nil
+    }
+
+    /// This tab among one window's `tabs`: the one at its address, or else the one whose title fits best. A page that
+    /// has changed its title since, or a tab that was closed, isn't found. Of equal fits, the window's current tab wins.
+    func find(in tabs: [BrowserTab]) -> BrowserTab? {
+        let atAddress = url.map { url in tabs.filter { $0.url == url } } ?? []
+        let fits = atAddress.isEmpty
+            ? tabs.compactMap { tab in Self.fit(title, tabTitle: tab.title).map { (tab, $0) } }
+            : atAddress.map { ($0, Self.fit(title, tabTitle: $0.title) ?? -1) }
+        return fits.max { $0.1 != $1.1 ? $0.1 < $1.1 : !$0.0.isActive && $1.0.isActive }?.0
+    }
+
+    /// How well `title` fits a tab titled `tabTitle`: its length if `title` is that title, maybe followed by the
+    /// browser's name, or nil if it's another tab's.
+    private static func fit(_ title: String, tabTitle: String) -> Int? {
+        title == tabTitle || title.hasPrefix(tabTitle + " - ") ? tabTitle.count : nil
+    }
+}
+
 /// Lists the tabs of running browsers and switches to them, over Apple Events. Its state is only touched on the
 /// main thread.
 ///
@@ -112,6 +150,11 @@ enum BrowserTabs {
         "company.thebrowser.Browser": .arc,
         "com.apple.Safari": .safari,
     ]
+
+    /// Whether `app` is one of the browsers whose tabs Lightswitch can read.
+    static func isBrowser(_ app: NSRunningApplication) -> Bool {
+        app.bundleIdentifier.map { browsers[$0] != nil } ?? false
+    }
 
     private static var reading: Set<pid_t> = []
     /// The last error logged for each browser, so a denied permission isn't logged on every open.
