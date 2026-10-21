@@ -469,12 +469,14 @@ final class SwitcherModel: ObservableObject {
         onHeightChange(height)
     }
 
-    /// Every term has to match somewhere in `text`. Adds up their scores and collects the matched positions.
+    /// Every term has to match somewhere in `text`, or failing that a word in it with a typo or two. Adds up their
+    /// scores and collects the matched positions.
     private static func match(_ terms: [[Character]], in text: [Character]) -> (score: Int, hits: Set<Int>)? {
+        let text = Fuzzy.Text(text)
         var score = 0
         var hits = Set<Int>()
         for term in terms {
-            guard let match = Fuzzy.match(term, in: text) else { return nil }
+            guard let match = Fuzzy.match(term, in: text) ?? Fuzzy.typoMatch(term, in: text) else { return nil }
             score += match.score
             hits.formUnion(match.positions)
         }
@@ -483,7 +485,8 @@ final class SwitcherModel: ObservableObject {
 
     /// Every term has to match a window's title followed by its app name ("switchlight cursor"), or, if it doesn't, its
     /// app name followed by its title ("cursorswitchlight", "crswitch"). Positions are in the title, a space, then the app
-    /// name, so a term that matches both ways scores and highlights as it would with the title first.
+    /// name, so a term that matches both ways scores and highlights as it would with the title first. Failing both, a
+    /// word with a typo or two counts, ranked below everything without one.
     private static func match(_ terms: [[Character]], title: [Character], app: [Character]) -> (score: Int, hits: Set<Int>)? {
         let titleFirst = Fuzzy.Text(title + [" "] + app)
         var appFirst: Fuzzy.Text?
@@ -495,12 +498,18 @@ final class SwitcherModel: ObservableObject {
                 hits.formUnion(match.positions)
                 continue
             }
-            guard term.count >= minimumAppFirstTerm else { return nil }
-            let text = appFirst ?? Fuzzy.Text(app + [" "] + title)
-            appFirst = text
-            guard let match = Fuzzy.match(term, in: text), readsAppThenTitle(match, of: text, before: app.count) else { return nil }
+            if term.count >= minimumAppFirstTerm {
+                let text = appFirst ?? Fuzzy.Text(app + [" "] + title)
+                appFirst = text
+                if let match = Fuzzy.match(term, in: text), readsAppThenTitle(match, of: text, before: app.count) {
+                    score += match.score
+                    hits.formUnion(match.positions.map { $0 < app.count ? title.count + 1 + $0 : $0 - app.count - 1 })
+                    continue
+                }
+            }
+            guard let match = Fuzzy.typoMatch(term, in: titleFirst) else { return nil }
             score += match.score
-            hits.formUnion(match.positions.map { $0 < app.count ? title.count + 1 + $0 : $0 - app.count - 1 })
+            hits.formUnion(match.positions)
         }
         return (score, hits)
     }
@@ -550,6 +559,18 @@ final class SwitcherModel: ObservableObject {
                         titleHits.insert(position - nameLength - 1)
                     }
                 }
+            } else if let typo = Fuzzy.typoMatch(term, in: tab.nameText) {
+                score += typo.score
+                for position in typo.positions {
+                    if position < titleLength {
+                        titleHits.insert(position)
+                    } else if position > titleLength {
+                        subtitleHits.insert(position - titleLength - 1 + tab.browserNameOffset)
+                    }
+                }
+            } else if let typo = Fuzzy.typoMatch(term, in: tab.addressText, allowedStart: outsideTopLevelDomain) {
+                score += typo.score
+                subtitleHits.formUnion(typo.positions.filter { $0 < domainLength })
             } else {
                 return nil
             }

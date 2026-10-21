@@ -179,6 +179,62 @@ enum Fuzzy {
         return found.map { Match(score: $0.score, positions: $0.positions) }
     }
 
+    /// The shortest term `typoMatch` tries. In shorter ones a single changed letter makes another word.
+    static let minimumTypoTerm = 4
+    /// Added to every `typoMatch` score, so a match with a typo ranks below every match without one.
+    static let typoScoreBase = -1_000_000
+
+    /// For a term that matches nothing as typed: the start of a word in `text` that's a typo or two away, as in "cusror"
+    /// for "Cursor". A typo is a wrong, missing, extra or swapped letter: one is allowed in a term of 4 to 7 letters, two
+    /// from 8 on. The first letter has to be right, or swapped with the second. Words are runs of letters and digits;
+    /// `allowedStart` can rule some out. Scores far below any match without typos, fewer typos higher.
+    static func typoMatch(_ pattern: [Character], in text: Text, allowedStart: (Int) -> Bool = { _ in true }) -> Match? {
+        let m = pattern.count
+        guard m >= minimumTypoTerm else { return nil }
+        let limit = m >= 8 ? 2 : 1
+        let pattern = pattern.map(normalized)
+        let lower = text.normalized, n = lower.count
+        var best: Match?
+        var end = 0
+        while end < n {
+            guard lower[end].isLetter || lower[end].isNumber else { end += 1; continue }
+            let start = end
+            while end < n, lower[end].isLetter || lower[end].isNumber { end += 1 }
+            let word = lower[start ..< end]
+            guard allowedStart(start), word.count >= m - limit,
+                  word.first == pattern[0] || (word.count > 1 && word.first == pattern[1] && word.dropFirst().first == pattern[0]),
+                  let found = prefixDistance(pattern, Array(word), limit: limit) else { continue }
+            let score = typoScoreBase + matchScore * (m - 3 * found.edits) + text.bonus[start]
+            if score > best?.score ?? Int.min { best = Match(score: score, positions: Array(start ..< start + found.length)) }
+        }
+        return best
+    }
+
+    /// The fewest typos (as in `typoMatch`) that turn `pattern` into a start of `word`, if at most `limit`, and how long
+    /// that start is: of equally close starts, the one nearest the pattern's length.
+    private static func prefixDistance(_ pattern: [Character], _ word: [Character], limit: Int) -> (edits: Int, length: Int)? {
+        let m = pattern.count, n = min(word.count, m + limit)
+        // d[i][k]: typos between the first i characters of the pattern and of the word, swaps of neighbours counting once.
+        var d = [[Int]](repeating: [Int](repeating: 0, count: n + 1), count: m + 1)
+        for i in 0...m { d[i][0] = i }
+        for k in 0...n { d[0][k] = k }
+        for i in stride(from: 1, through: m, by: 1) {
+            for k in stride(from: 1, through: n, by: 1) {
+                let substitution = d[i - 1][k - 1] + (pattern[i - 1] == word[k - 1] ? 0 : 1)
+                d[i][k] = min(d[i - 1][k] + 1, d[i][k - 1] + 1, substitution)
+                if i > 1, k > 1, pattern[i - 1] == word[k - 2], pattern[i - 2] == word[k - 1] {
+                    d[i][k] = min(d[i][k], d[i - 2][k - 2] + 1)
+                }
+            }
+        }
+        var best: (edits: Int, length: Int)?
+        for k in stride(from: max(1, m - limit), through: n, by: 1) where d[m][k] <= limit {
+            if let current = best, (current.edits, abs(current.length - m)) <= (d[m][k], abs(k - m)) { continue }
+            best = (d[m][k], k)
+        }
+        return best
+    }
+
     private static func boundaryBonus(_ text: [Character], _ j: Int) -> Int {
         guard j > 0 else { return 10 }
         let prev = text[j - 1], cur = text[j]
