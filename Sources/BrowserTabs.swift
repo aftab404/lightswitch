@@ -28,7 +28,8 @@ struct BrowserTab {
     let browserNameOffset: Int
     /// The title and browser name, which queries match like a window's title and app name.
     let nameText: Fuzzy.Text
-    /// The domain and path, where a query term only counts if it appears unbroken.
+    /// The domain and path, where a query term only counts if it appears unbroken, or failing that in runs that each
+    /// start a part of the address ("local3000" in "localhost:3000").
     let addressText: Fuzzy.Text
     /// Where the top-level domain (".com") is in `addressText`. A term starting there doesn't count,
     /// or "com" would match nearly every tab.

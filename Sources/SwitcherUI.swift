@@ -488,7 +488,9 @@ final class SwitcherModel: ObservableObject {
         var titleHits = Set<Int>(), subtitleHits = Set<Int>()
         for term in terms {
             let name = Fuzzy.match(term, in: tab.nameText)
-            let address = Fuzzy.substringMatch(term, in: tab.addressText) { !(tab.topLevelDomain?.contains($0) ?? false) }
+            let outsideTopLevelDomain = { (start: Int) in !(tab.topLevelDomain?.contains(start) ?? false) }
+            let address = Fuzzy.substringMatch(term, in: tab.addressText, allowedStart: outsideTopLevelDomain)
+                ?? Fuzzy.partsMatch(term, in: tab.addressText, allowedStart: outsideTopLevelDomain)
             if let name, name.score >= address?.score ?? Int.min {
                 score += name.score
                 for position in name.positions {

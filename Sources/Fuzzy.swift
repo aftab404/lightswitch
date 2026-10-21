@@ -118,6 +118,67 @@ enum Fuzzy {
         return best
     }
 
+    /// Where an address part starts: after one of these.
+    private static let partSeparators: Set<Character> = ["/", ":", ".", "-", "_", "?", "=", "&", "#", "+", "~", "%", ",", ";", "@"]
+    /// The shortest unbroken run `partsMatch` accepts, so short queries don't pick out a letter here and there.
+    private static let minimumRun = 2
+
+    /// For text like web addresses, when `substringMatch` finds nothing: `pattern` as unbroken runs of at least two
+    /// characters, each run after the first starting a new part of the text (after "/", ":", "." and the like), so
+    /// "local3000" finds "localhost:3000". A run started by a jump scores less than continuing a run would, so jumps
+    /// rank below unbroken matches. `allowedStart` can rule out runs starting at some positions.
+    static func partsMatch(_ pattern: [Character], in text: Text, allowedStart: (Int) -> Bool = { _ in true }) -> Match? {
+        let n = text.normalized.count, m = pattern.count
+        guard m >= 2 * minimumRun, m <= n else { return nil }
+
+        let pattern = pattern.map(normalized)
+        let lower = text.normalized
+        var k = 0
+        for c in lower where k < m && c == pattern[k] { k += 1 }
+        guard k == m else { return nil }
+
+        let partStarts = (1..<n).filter {
+            partSeparators.contains(lower[$0 - 1]) && !partSeparators.contains(lower[$0]) && allowedStart($0)
+        }
+        typealias Found = (score: Int, positions: [Int])
+        // The best way to match pattern[i...] with a run starting at text[j]. Only part starts are tried after the first
+        // run, so few (i, j) come up.
+        var memo: [Int: Found?] = [:]
+        func best(_ i: Int, at j: Int) -> Found? {
+            let key = i * n + j
+            if let found = memo[key] { return found }
+            var length = 0
+            while i + length < m, j + length < n, lower[j + length] == pattern[i + length] { length += 1 }
+
+            var found: Found?
+            var runScore = matchScore + text.bonus[j] * (i == 0 ? firstCharMultiplier : 1)
+            if length >= minimumRun {
+                for run in 2...length {
+                    runScore += matchScore + max(text.bonus[j + run - 1], consecutiveBonus)
+                    let next = i + run
+                    if next == m {
+                        if runScore > found?.score ?? Int.min { found = (runScore, Array(j ..< j + run)) }
+                        continue
+                    }
+                    for start in partStarts where start > j + run && lower[start] == pattern[next] {
+                        guard let rest = best(next, at: start) else { continue }
+                        let jump = matchScore + gapExtend * (start - (j + run))
+                        let score = runScore + rest.score - jump
+                        if score > found?.score ?? Int.min { found = (score, Array(j ..< j + run) + rest.positions) }
+                    }
+                }
+            }
+            memo[key] = found
+            return found
+        }
+
+        var found: Found?
+        for j in 0..<n where lower[j] == pattern[0] && allowedStart(j) {
+            if let match = best(0, at: j), match.score > found?.score ?? Int.min { found = match }
+        }
+        return found.map { Match(score: $0.score, positions: $0.positions) }
+    }
+
     private static func boundaryBonus(_ text: [Character], _ j: Int) -> Int {
         guard j > 0 else { return 10 }
         let prev = text[j - 1], cur = text[j]
