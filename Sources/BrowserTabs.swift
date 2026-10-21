@@ -28,6 +28,8 @@ struct BrowserTab {
     let browserNameOffset: Int
     /// The title and browser name, which queries match like a window's title and app name.
     let nameText: Fuzzy.Text
+    /// The browser name and title, for a term that names the browser first ("chromejira").
+    let browserFirstText: Fuzzy.Text
     /// The domain and path, where a query term only counts if it appears unbroken, or failing that in runs that each
     /// start a part of the address ("local3000" in "localhost:3000").
     let addressText: Fuzzy.Text
@@ -76,6 +78,7 @@ struct BrowserTab {
         subtitle = domain.isEmpty ? browser.name : domain + " · " + browser.name
         browserNameOffset = domain.isEmpty ? 0 : domain.count + 3
         nameText = Fuzzy.Text(Array(self.title) + [" "] + Array(browser.name))
+        browserFirstText = Fuzzy.Text(Array(browser.name) + [" "] + Array(self.title))
         addressText = Fuzzy.Text(Array(address))
     }
 

@@ -80,6 +80,9 @@ final class SwitcherModel: ObservableObject {
     private static let maxApps = 6
     /// The same goes for tabs other than the ones windows show, which can number in the hundreds.
     private static let maxOtherTabs = 10
+    /// The shortest term matched with the app name first ("crweb"). Shorter ones would pick out a letter or two from
+    /// both and match nearly everything.
+    private static let minimumAppFirstTerm = 4
 
     @Published var query = "" {
         didSet {
@@ -412,7 +415,7 @@ final class SwitcherModel: ObservableObject {
             for (index, item) in items.enumerated() {
                 if isListedAsTabs(item) { continue }
                 let title = Array(item.displayTitle)
-                guard let match = Self.match(terms, in: title + [" "] + Array(item.appName)) else { continue }
+                guard let match = Self.match(terms, title: title, app: Array(item.appName)) else { continue }
                 var result = Result(item)
                 result.titleHits = match.hits.filter { $0 < title.count }
                 if item.element != nil { // an app row's title is the app name already
@@ -478,6 +481,38 @@ final class SwitcherModel: ObservableObject {
         return (score, hits)
     }
 
+    /// Every term has to match a window's title followed by its app name ("switchlight cursor"), or, if it doesn't, its
+    /// app name followed by its title ("cursorswitchlight", "crswitch"). Positions are in the title, a space, then the app
+    /// name, so a term that matches both ways scores and highlights as it would with the title first.
+    private static func match(_ terms: [[Character]], title: [Character], app: [Character]) -> (score: Int, hits: Set<Int>)? {
+        let titleFirst = Fuzzy.Text(title + [" "] + app)
+        var appFirst: Fuzzy.Text?
+        var score = 0
+        var hits = Set<Int>()
+        for term in terms {
+            if let match = Fuzzy.match(term, in: titleFirst) {
+                score += match.score
+                hits.formUnion(match.positions)
+                continue
+            }
+            guard term.count >= minimumAppFirstTerm else { return nil }
+            let text = appFirst ?? Fuzzy.Text(app + [" "] + title)
+            appFirst = text
+            guard let match = Fuzzy.match(term, in: text), readsAppThenTitle(match, of: text, before: app.count) else { return nil }
+            score += match.score
+            hits.formUnion(match.positions.map { $0 < app.count ? title.count + 1 + $0 : $0 - app.count - 1 })
+        }
+        return (score, hits)
+    }
+
+    /// Whether `match`, in `text` that's an app name of `length` characters, a space and a title, reads as the app's
+    /// name and then the title's: it starts at the start of a word in the app name ("cr" for Cursor), and its part in the
+    /// title at the start of a word there ("web" for webshop), not with letters picked from the middle of words.
+    private static func readsAppThenTitle(_ match: Fuzzy.Match, of text: Fuzzy.Text, before length: Int) -> Bool {
+        guard let first = match.positions.first, first < length, text.bonus[first] > 0 else { return false }
+        return match.positions.first { $0 > length }.map { text.bonus[$0] > 0 } ?? true
+    }
+
     /// Like `match`, but a term can also appear unbroken in the tab's address. Matches in the browser name or
     /// the domain are marked on the second line ("domain · Browser").
     private static func match(_ terms: [[Character]], in tab: BrowserTab)
@@ -503,6 +538,18 @@ final class SwitcherModel: ObservableObject {
             } else if let address {
                 score += address.score
                 subtitleHits.formUnion(address.positions.filter { $0 < domainLength })
+            } else if term.count >= Self.minimumAppFirstTerm, let browserFirst = Fuzzy.match(term, in: tab.browserFirstText),
+                      readsAppThenTitle(browserFirst, of: tab.browserFirstText, before: tab.browserName.count) {
+                // The browser named first, as in "chromejira".
+                let nameLength = tab.browserName.count
+                score += browserFirst.score
+                for position in browserFirst.positions {
+                    if position < nameLength {
+                        subtitleHits.insert(position + tab.browserNameOffset)
+                    } else if position > nameLength {
+                        titleHits.insert(position - nameLength - 1)
+                    }
+                }
             } else {
                 return nil
             }
