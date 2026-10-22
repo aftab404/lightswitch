@@ -480,7 +480,7 @@
       <div class="details">
         <div class="detail">
           <h4><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="M3 8h18M8 21h8"/></svg>Every window, tab and app</h4>
-          <p>Lists the titles of all open windows across your apps, including minimized windows and hidden apps. Browser windows are listed as their tabs, in Chrome, Safari, Brave, Arc, Edge and Vivaldi. Apps that aren't running yet show up below, ready to open.</p>
+          <p>Lists the titles of all open windows across your apps, on every desktop and in full screen, including minimized windows and hidden apps. Browser windows are listed as their tabs, in Chrome, Safari, Brave, Arc, Edge and Vivaldi. Apps that aren't running yet show up below, ready to open.</p>
         </div>
         <div class="detail">
           <h4><svg viewBox="0 0 24 24"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg>Back and forth</h4>
@@ -596,7 +596,7 @@ cd lightswitch
         </details>
         <details>
           <summary>Does it see windows on other Spaces?</summary>
-          <p>Partly. macOS's Accessibility API only lists the windows on the current Space, but it can reach each app's main window, the one you used last, wherever it is, and Lightswitch keeps hold of the windows you've been in. So the window you came from is preselected even on another desktop or in full screen, and ⌘Space then Return takes you back to it. An app's other windows on other Spaces aren't listed. Apps with no window Lightswitch can reach appear as an app row, and choosing one switches to that app and a Space with its windows.</p>
+          <p>Yes. macOS's Accessibility API only lists the windows on the current Space, so Lightswitch keeps hold of the windows it has seen and finds the rest the way AltTab does, in the background, so the panel still opens instantly. Windows on other desktops and in full screen are listed by title like any other, and choosing one, or a tab in a browser window there, takes you to its desktop and brings it to the front. ⌘Space then Return flips back to the window you came from, wherever it is. If Lightswitch can't reach an app's windows, the app appears as an app row, and choosing it switches to that app and a Space with its windows.</p>
         </details>
         <details>
           <summary>Why does macOS say it can't verify Lightswitch?</summary>

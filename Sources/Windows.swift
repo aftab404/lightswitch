@@ -35,7 +35,8 @@ private enum LaunchServicesOrder {
 }
 
 /// Whether the window server has a window ordered in. Minimized windows aren't, and neither are the closed ones apps
-/// keep around. A window that is ordered in but not on screen is on a Space that isn't showing, or in full screen.
+/// keep around, or the windows of hidden apps. A window that is ordered in but not on screen is on a Space that isn't
+/// showing, or in full screen.
 private enum OrderedIn {
     private typealias MainConnectionID = @convention(c) () -> Int32
     private typealias WindowIsOrderedIn = @convention(c) (Int32, CGWindowID, UnsafeMutablePointer<Bool>) -> CGError
@@ -49,6 +50,130 @@ private enum OrderedIn {
             var isOrderedIn = false
             return windowIsOrderedIn(connection, window, &isOrderedIn) == .success && isOrderedIn
         }
+    }
+}
+
+/// The elements of windows on Spaces that aren't showing and in full screen. Accessibility leaves those out of an app's
+/// list of windows, but their elements still work once Lightswitch has them: from the list, while it was on their
+/// Space, from you being in them, or else from going through the app's element IDs until they turn up, as AltTab
+/// does. Thread-safe.
+private enum OtherSpaces {
+    /// Makes an element from a remote token: pid, 0, "coco", then the element's ID in its app. IDs start at 0 and
+    /// go up as the app hands out elements, so a window's is usually in the first few hundred, or thousands.
+    private typealias CreateWithRemoteToken = @convention(c) (CFData) -> Unmanaged<AXUIElement>?
+    private static let createWithRemoteToken = privateFunction("_AXUIElementCreateWithRemoteToken", as: CreateWithRemoteToken.self)
+    /// A search that hasn't found its windows by then gives up on them, until other windows go missing too.
+    private static let searchTime: TimeInterval = 1
+
+    private static let lock = NSLock()
+    /// Each app's window elements by window ID, by pid.
+    private static var known: [pid_t: [CGWindowID: AXUIElement]] = [:]
+    /// Each app's search that ran out of time before it found all its windows, to carry on with.
+    private static var searches: [pid_t: Search] = [:]
+    private static var searching: Set<pid_t> = []
+
+    private struct Search {
+        var windowIDs: Set<CGWindowID>
+        var nextID: UInt64 = 0
+        var spent: TimeInterval = 0
+    }
+
+    /// Keeps `windows`' elements. `existing` is all the app's windows, if known, so the ones that have gone since can
+    /// be forgotten.
+    static func remember(_ windows: [CGWindowID: AXUIElement], of pid: pid_t, existing: Set<CGWindowID>? = nil) {
+        lock.lock()
+        known[pid, default: [:]].merge(windows) { _, new in new }
+        if let existing { known[pid] = known[pid]?.filter { existing.contains($0.key) } }
+        lock.unlock()
+    }
+
+    static func forget(_ windowID: CGWindowID, of pid: pid_t) {
+        lock.lock()
+        known[pid]?[windowID] = nil
+        lock.unlock()
+    }
+
+    static func forget(pid: pid_t) {
+        lock.lock()
+        known[pid] = nil
+        searches[pid] = nil
+        lock.unlock()
+    }
+
+    /// Of `windowIDs`, the ones whose elements are known, with any others found in `budget` seconds of searching.
+    static func elements(for windowIDs: [CGWindowID], of pid: pid_t, searchingFor budget: TimeInterval) -> [CGWindowID: AXUIElement] {
+        lock.lock()
+        var found = known[pid]?.filter { windowIDs.contains($0.key) } ?? [:]
+        lock.unlock()
+        let missing = Set(windowIDs).subtracting(found.keys)
+        if !missing.isEmpty, budget > 0 {
+            found.merge(search(for: missing, of: pid, budget: budget)) { known, _ in known }
+        }
+        return found
+    }
+
+    /// Whether some of `windowIDs` aren't known, other than ones a search has given up on.
+    static func lacks(_ windowIDs: [CGWindowID], of pid: pid_t) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let missing = Set(windowIDs.filter { known[pid]?[$0] == nil })
+        guard !missing.isEmpty else { return false }
+        guard let search = searches[pid], search.spent >= searchTime else { return true }
+        return !missing.isSubset(of: search.windowIDs)
+    }
+
+    /// Goes through `pid`'s element IDs for the windows `windowIDs` for up to `budget` seconds, carrying on from where
+    /// the last search stopped if it was for these windows too. One answer per ID, so it's quick for an app that
+    /// answers, but it is a message to the app each time: it runs only for windows that haven't turned up otherwise,
+    /// one search per app at a time, and gives up after `searchTime` in all.
+    private static func search(for windowIDs: Set<CGWindowID>, of pid: pid_t, budget: TimeInterval) -> [CGWindowID: AXUIElement] {
+        guard let createWithRemoteToken, let token = CFDataCreateMutable(nil, 20) else { return [:] }
+        lock.lock()
+        var search = searches[pid].flatMap { windowIDs.isSubset(of: $0.windowIDs) ? $0 : nil } ?? Search(windowIDs: windowIDs)
+        guard search.spent < searchTime, searching.insert(pid).inserted else {
+            lock.unlock()
+            return [:]
+        }
+        lock.unlock()
+
+        CFDataSetLength(token, 20)
+        let bytes = UnsafeMutableRawPointer(CFDataGetMutableBytePtr(token)!)
+        bytes.storeBytes(of: pid, as: pid_t.self)
+        bytes.storeBytes(of: 0, toByteOffset: 4, as: Int32.self)
+        bytes.storeBytes(of: 0x636f_636f, toByteOffset: 8, as: Int32.self)
+        var remaining = windowIDs
+        var found: [CGWindowID: AXUIElement] = [:]
+        var id = search.nextID
+        let start = ProcessInfo.processInfo.systemUptime
+        while !remaining.isEmpty, ProcessInfo.processInfo.systemUptime - start < budget {
+            bytes.storeBytes(of: id, toByteOffset: 12, as: UInt64.self)
+            guard let element = createWithRemoteToken(token)?.takeRetainedValue() else {
+                id += 1
+                continue
+            }
+            AXUIElementSetMessagingTimeout(element, 0.1)
+            var windowID: CGWindowID = 0
+            // Busy: try this ID again next time.
+            if _AXUIElementGetWindow(element, &windowID) == .cannotComplete { break }
+            id += 1
+            // Everything in a window answers with its window's ID, so it has to be the window itself.
+            var role: CFTypeRef?
+            guard remaining.contains(windowID),
+                  AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success,
+                  role as? String == kAXWindowRole else { continue }
+            found[windowID] = element
+            remaining.remove(windowID)
+        }
+        search.windowIDs = remaining
+        search.nextID = id
+        search.spent += ProcessInfo.processInfo.systemUptime - start
+
+        lock.lock()
+        searching.remove(pid)
+        known[pid, default: [:]].merge(found) { _, new in new }
+        searches[pid] = remaining.isEmpty ? nil : search
+        lock.unlock()
+        return found
     }
 }
 
@@ -137,6 +262,39 @@ enum WindowList {
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             stopWatchingWindows(of: app.processIdentifier)
         }
+        center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in
+            lookAroundSoon()
+        }
+        lookAroundSoon()
+    }
+
+    private static var pendingLookAround: DispatchWorkItem?
+    private static let lookingAround = DispatchQueue(label: "Lightswitch.looking-around", qos: .utility)
+
+    /// At launch and after a Space change: keeps the elements of the windows on the Space you're on while
+    /// Accessibility lists them, and looks for windows elsewhere that haven't turned up yet, so the switcher has them
+    /// when it opens. Apps whose windows are all known are left alone.
+    private static func lookAroundSoon() {
+        pendingLookAround?.cancel()
+        let work = DispatchWorkItem {
+            pendingLookAround = nil
+            guard Accessibility.isTrusted else { return }
+            let apps = NSWorkspace.shared.runningApplications.filter {
+                $0.activationPolicy == .regular && $0.processIdentifier != getpid() && !$0.isTerminated && !$0.isHidden
+            }.map { AppInfo(pid: $0.processIdentifier, name: $0.localizedName ?? "Unknown", isHidden: false, recency: 0) }
+            lookingAround.async {
+                let windowServer = windowServerWindows(of: Set(apps.map(\.pid)))
+                DispatchQueue.concurrentPerform(iterations: apps.count) { i in
+                    let pid = apps[i].pid
+                    let elsewhere = windowServer.elsewhere[pid] ?? []
+                    guard OtherSpaces.lacks((windowServer.onScreen[pid] ?? []) + elsewhere, of: pid) else { return }
+                    _ = windows(of: apps[i], elsewhere: elsewhere, existing: windowServer.all[pid], searchingFor: 0.25)
+                }
+            }
+        }
+        pendingLookAround = work
+        // Once the switch has settled.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
     private struct AppInfo {
@@ -145,6 +303,30 @@ enum WindowList {
         let isHidden: Bool
         /// 0 for the app used last.
         let recency: Int
+    }
+
+    /// An app's windows that Accessibility could reach.
+    private struct AppWindows {
+        /// The app's own list of windows, which only has the ones on this Space and minimized ones, with its main
+        /// window first, wherever that is.
+        var listed: [WindowItem] = []
+        /// Its other windows on other Spaces and in full screen, the ones you were in most recently first.
+        var elsewhere: [WindowItem] = []
+    }
+
+    /// What the window server says about every app's normal-level windows.
+    private struct WindowServerWindows {
+        /// The stacking order of the windows on screen, front first.
+        var stacking: [CGWindowID: Int] = [:]
+        /// Each app's windows on screen, by pid.
+        var onScreen: [pid_t: [CGWindowID]] = [:]
+        /// Each app's windows that aren't on screen, from every Space, by pid.
+        var offScreen: [pid_t: [CGWindowID]] = [:]
+        /// Of those, the ones on a Space that isn't showing or in full screen, by pid. None if the window server
+        /// won't say.
+        var elsewhere: [pid_t: [CGWindowID]] = [:]
+        /// All of each app's windows, by pid.
+        var all: [pid_t: Set<CGWindowID>] = [:]
     }
 
     /// Collects every window of every regular app, front-most first. Calls back on the main thread.
@@ -170,16 +352,21 @@ enum WindowList {
         let isTrusted = Accessibility.isTrusted
 
         DispatchQueue.global(qos: .userInteractive).async {
-            let stacking = onScreenStackingOrder()
-            var perApp = [[WindowItem]](repeating: [], count: apps.count)
+            let windowServer = windowServerWindows(of: Set(apps.map(\.pid)))
+            let visitOrder = visited.windowOrder
+            var perApp = [AppWindows](repeating: AppWindows(), count: apps.count)
             let lock = NSLock()
             DispatchQueue.concurrentPerform(iterations: isTrusted ? apps.count : 0) { i in
-                let found = windows(of: apps[i])
+                let pid = apps[i].pid
+                // Windows elsewhere that Lightswitch hasn't come across yet get a short search; one that runs out
+                // of time carries on the next time.
+                let found = windows(of: apps[i], elsewhere: windowServer.elsewhere[pid] ?? [], existing: windowServer.all[pid],
+                                    visitOrder: visitOrder, searchingFor: 0.05)
                 lock.lock()
                 perApp[i] = found
                 lock.unlock()
             }
-            var items = arrange(perApp, of: apps, stacking: stacking)
+            var items = arrange(perApp, of: apps, windowServer: windowServer)
             let current = isTrusted ? frontmost.flatMap { windowYoureIn(of: $0.processIdentifier, readsTab: readsTab) } : nil
             visited.markPrevious(in: &items, current: current?.windowID) { unlistedRow(for: $0, apps: apps) }
 
@@ -196,27 +383,29 @@ enum WindowList {
 
     /// Windows on this desktop keep their stacking order. Everything else goes by how recently its app was used, so
     /// an app's window on another desktop or in full screen comes before the on-screen windows of apps used less
-    /// recently, and before its own: it can only be its main window, the one used last. Minimized windows, hidden
-    /// apps and apps without windows were put away and stay below all the on-screen windows.
-    private static func arrange(_ perApp: [[WindowItem]], of apps: [AppInfo], stacking: [CGWindowID: Int]) -> [WindowItem] {
-        let offScreen = offScreenWindows(notIn: stacking)
+    /// recently. Its main window, the one it used last, comes before its windows here too, and its other windows
+    /// elsewhere after them. Minimized windows, hidden apps and apps without windows were put away and stay below all
+    /// the on-screen windows.
+    private static func arrange(_ perApp: [AppWindows], of apps: [AppInfo], windowServer: WindowServerWindows) -> [WindowItem] {
         var onScreen: [(z: Int, recency: Int, item: WindowItem)] = []
-        // Keyed by app recency, then the app's own row before its windows.
-        var elsewhere: [(key: (Int, Int), item: WindowItem)] = []
+        // Keyed by app recency, then the app's own row before its windows. Those that lead go before their app's
+        // windows on screen.
+        var elsewhere: [(key: (Int, Int), leads: Bool, item: WindowItem)] = []
         var putAway: [(key: (Int, Int), item: WindowItem)] = []
 
         for (appIndex, app) in apps.enumerated() {
             let found = perApp[appIndex]
             var hasWindowToShow = false
-            for (windowIndex, window) in found.enumerated() {
+            for (windowIndex, window) in (found.listed + found.elsewhere).enumerated() {
                 let key = (app.recency, 1 + windowIndex)
                 if window.isMinimized || app.isHidden {
                     putAway.append((key, window))
-                } else if let z = stacking[window.windowID] {
+                } else if let z = windowServer.stacking[window.windowID] {
                     onScreen.append((z, app.recency, window))
                     hasWindowToShow = true
                 } else {
-                    elsewhere.append((key, window))
+                    // The app's list only has its main window from elsewhere.
+                    elsewhere.append((key, windowIndex < found.listed.count, window))
                     hasWindowToShow = true
                 }
             }
@@ -225,12 +414,13 @@ enum WindowList {
             // A row for the app itself, which activating takes to a Space with its windows if it has some there that
             // Accessibility couldn't reach. An app with minimized windows only is listed by those. If the window
             // server won't say, an app without windows we could reach is taken to have some elsewhere.
-            let isElsewhere = !app.isHidden && (OrderedIn.any(offScreen[app.pid] ?? []) ?? found.isEmpty)
-            guard isElsewhere || found.isEmpty else { continue }
+            let isEmpty = found.listed.isEmpty
+            let isElsewhere = !app.isHidden && (OrderedIn.any(windowServer.offScreen[app.pid] ?? []) ?? isEmpty)
+            guard isElsewhere || isEmpty else { continue }
             let item = WindowItem(id: "app-\(app.pid)", pid: app.pid, appName: app.name, title: "",
                                   element: nil, isMinimized: false, isAppHidden: app.isHidden)
             if isElsewhere {
-                elsewhere.append(((app.recency, 0), item))
+                elsewhere.append(((app.recency, 0), true, item))
             } else {
                 putAway.append(((app.recency, 0), item))
             }
@@ -238,65 +428,108 @@ enum WindowList {
 
         onScreen.sort { $0.z < $1.z }
         elsewhere.sort { $0.key < $1.key }
+        // An app's windows on screen still to come, which its windows elsewhere that don't lead wait for.
+        var toCome = Dictionary(onScreen.map { ($0.item.pid, 1) }, uniquingKeysWith: +)
         var arranged: [WindowItem] = []
-        var next = 0
         for window in onScreen {
-            while next < elsewhere.count, elsewhere[next].key.0 <= window.recency {
-                arranged.append(elsewhere[next].item)
-                next += 1
+            func goesBefore(_ entry: (key: (Int, Int), leads: Bool, item: WindowItem)) -> Bool {
+                (entry.key.0 < window.recency || entry.key.0 == window.recency && entry.leads)
+                    && (entry.leads || toCome[entry.item.pid, default: 0] == 0)
             }
+            arranged += elsewhere.filter(goesBefore).map(\.item)
+            elsewhere.removeAll(where: goesBefore)
             arranged.append(window.item)
+            toCome[window.item.pid, default: 0] -= 1
         }
-        let rest = (elsewhere[next...] + putAway).sorted { $0.key < $1.key }
+        let rest = (elsewhere.map { ($0.key, $0.item) } + putAway).sorted { $0.key < $1.key }
         return arranged + rest.map(\.item)
     }
 
-    private static func onScreenStackingOrder() -> [CGWindowID: Int] {
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [:] }
-        var order: [CGWindowID: Int] = [:]
-        for (index, info) in list.enumerated() {
-            if let id = info[kCGWindowNumber as String] as? CGWindowID { order[id] = index }
+    /// About the windows of the apps `pids`.
+    private static func windowServerWindows(of pids: Set<pid_t>) -> WindowServerWindows {
+        var windows = WindowServerWindows()
+        let onScreen: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        for (index, info) in (CGWindowListCopyWindowInfo(onScreen, kCGNullWindowID) as? [[String: Any]] ?? []).enumerated() {
+            if let id = info[kCGWindowNumber as String] as? CGWindowID { windows.stacking[id] = index }
         }
-        return order
-    }
-
-    /// Each app's normal-level windows that aren't on screen, from every Space, by pid.
-    private static func offScreenWindows(notIn onScreen: [CGWindowID: Int]) -> [pid_t: [CGWindowID]] {
-        let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
-        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [:] }
-        var windows: [pid_t: [CGWindowID]] = [:]
-        for info in list {
+        let all: CGWindowListOption = [.optionAll, .excludeDesktopElements]
+        for info in CGWindowListCopyWindowInfo(all, kCGNullWindowID) as? [[String: Any]] ?? [] {
             guard info[kCGWindowLayer as String] as? Int == 0,
-                  let id = info[kCGWindowNumber as String] as? CGWindowID, onScreen[id] == nil,
-                  let pid = info[kCGWindowOwnerPID as String] as? pid_t
+                  let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid)
             else { continue }
-            windows[pid, default: []].append(id)
+            windows.all[pid, default: []].insert(id)
+            guard windows.stacking[id] == nil else {
+                windows.onScreen[pid, default: []].append(id)
+                continue
+            }
+            windows.offScreen[pid, default: []].append(id)
+            // A window in full screen comes with a see-through strip for its title bar.
+            var bounds = CGRect.zero
+            if let dictionary = info[kCGWindowBounds as String] as? NSDictionary {
+                CGRectMakeWithDictionaryRepresentation(dictionary, &bounds)
+            }
+            if info[kCGWindowAlpha as String] as? Double ?? 1 > 0, bounds.width >= 50, bounds.height >= 50,
+               OrderedIn.any([id]) == true {
+                windows.elsewhere[pid, default: []].append(id)
+            }
         }
         return windows
     }
 
-    private static func windows(of app: AppInfo) -> [WindowItem] {
+    /// The app's windows that Accessibility lists, and of `elsewhere`, the ones it doesn't, as far as they can be
+    /// reached: they're looked for for up to `budget` seconds if they haven't turned up before. `existing` is all the
+    /// app's windows, so the ones that have gone since can be forgotten.
+    private static func windows(of app: AppInfo, elsewhere: [CGWindowID] = [], existing: Set<CGWindowID>? = nil,
+                                visitOrder: [CGWindowID: Int] = [:], searchingFor budget: TimeInterval = 0) -> AppWindows {
         // Don't let a hung app stall the switcher. The timeout is per element, so every window gets one too.
         let axApp = AXUIElementCreateApplication(app.pid)
         AXUIElementSetMessagingTimeout(axApp, 0.3)
-        guard var windows = attribute(axApp, kAXWindowsAttribute) as? [AXUIElement] else { return [] }
+        guard var windows = attribute(axApp, kAXWindowsAttribute) as? [AXUIElement] else { return AppWindows() }
         // The list only has this Space's windows and minimized ones, but the main window, the one used last, can be
         // reached even when it's on another Space or in full screen.
         if let main = attribute(axApp, kAXMainWindowAttribute), CFGetTypeID(main) == AXUIElementGetTypeID() {
             windows.insert(main as! AXUIElement, at: 0)
         }
 
+        var found = AppWindows()
         var seen = Set<CGWindowID>()
-        return windows.enumerated().compactMap { index, window in
+        var listed: [CGWindowID: AXUIElement] = [:]
+        for (index, window) in windows.enumerated() {
             AXUIElementSetMessagingTimeout(window, 0.3)
-            let subrole = attribute(window, kAXSubroleAttribute) as? String
-            guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole else { return nil }
             var windowID: CGWindowID = 0
             _AXUIElementGetWindow(window, &windowID)
-            guard windowID == 0 || seen.insert(windowID).inserted else { return nil } // the main window, listed again
-            return row(for: window, windowID: windowID, id: "\(app.pid)-\(windowID)-\(index)", of: app)
+            guard windowID == 0 || seen.insert(windowID).inserted else { continue } // the main window, listed again
+            if windowID != 0 { listed[windowID] = window }
+            guard isWindow(window) else { continue }
+            found.listed.append(row(for: window, windowID: windowID, id: "\(app.pid)-\(windowID)-\(index)", of: app))
         }
+        // Kept for when they're on a Space that isn't showing.
+        OtherSpaces.remember(listed, of: app.pid, existing: existing)
+
+        let missing = elsewhere.filter { !seen.contains($0) }
+        guard !missing.isEmpty else { return found }
+        let elements = OtherSpaces.elements(for: missing, of: app.pid, searchingFor: budget)
+        found.elsewhere = missing.compactMap { windowID -> WindowItem? in
+            guard let window = elements[windowID] else { return nil }
+            AXUIElementSetMessagingTimeout(window, 0.3)
+            guard isWindow(window) else {
+                OtherSpaces.forget(windowID, of: app.pid) // perhaps the app made a new element for it
+                return nil
+            }
+            return row(for: window, windowID: windowID, id: "\(app.pid)-\(windowID)-elsewhere", of: app)
+        }
+        // Stable, so windows you haven't been in keep the window server's order.
+        found.elsewhere = found.elsewhere.enumerated()
+            .sorted { (visitOrder[$0.element.windowID] ?? .max, $0.offset) < (visitOrder[$1.element.windowID] ?? .max, $1.offset) }
+            .map(\.element)
+        return found
+    }
+
+    /// Whether `element` is a window to list, rather than, say, a panel.
+    private static func isWindow(_ element: AXUIElement) -> Bool {
+        let subrole = attribute(element, kAXSubroleAttribute) as? String
+        return subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole
     }
 
     private static func row(for window: AXUIElement, windowID: CGWindowID, id: String, of app: AppInfo) -> WindowItem {
@@ -316,7 +549,7 @@ enum WindowList {
     static func frontWindow(of pid: pid_t) -> WindowItem {
         let app = NSRunningApplication(processIdentifier: pid)
         let info = AppInfo(pid: pid, name: app?.localizedName ?? "Unknown", isHidden: app?.isHidden ?? false, recency: 0)
-        return (Accessibility.isTrusted ? windows(of: info).first : nil)
+        return (Accessibility.isTrusted ? windows(of: info).listed.first : nil)
             ?? WindowItem(id: "app-\(pid)", pid: pid, appName: info.name, title: "",
                           element: nil, isMinimized: false, isAppHidden: info.isHidden)
     }
@@ -381,6 +614,13 @@ struct VisitHistory {
     static let tabsPerWindow = 20
 
     private(set) var visits: [Visit] = []
+
+    /// Each window's place among the windows you've been in, the most recent first.
+    var windowOrder: [CGWindowID: Int] {
+        var order: [CGWindowID: Int] = [:]
+        for visit in visits where order[visit.windowID] == nil { order[visit.windowID] = order.count }
+        return order
+    }
 
     /// Notes that you're at `visit` now. Being somewhere again moves it up rather than adding it twice.
     mutating func record(_ visit: Visit) {
@@ -523,6 +763,7 @@ extension WindowList {
         }
         titleWatched[pid] = nil
         history.forget(pid: pid)
+        OtherSpaces.forget(pid: pid)
     }
 
     /// Notes where you are once a switch has settled, so its in-between states don't count. A page that keeps changing
@@ -546,6 +787,7 @@ extension WindowList {
 
     private static func remember(_ visit: VisitHistory.Visit) {
         history.record(visit)
+        OtherSpaces.remember([visit.windowID: visit.element], of: visit.pid)
         if visit.tab != nil { watchTitle(of: visit) }
     }
 
