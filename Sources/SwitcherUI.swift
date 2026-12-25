@@ -577,22 +577,25 @@ final class SwitcherModel: ObservableObject {
         closing[id] = nil
     }
 
-    /// Unpins what was closed too. Otherwise another window of its app would take its place, for the next ⌘W to close.
-    private func closed(_ id: String) {
-        if let pin = closing.removeValue(forKey: id) { pins.removeAll { $0.id == pin } }
+    /// ⌘W closed the window or tab with this row, so it's unpinned too. Otherwise another window of its app would take its
+    /// place, for the next ⌘W to close. The row itself goes with `windowClosed` or `tabClosed`, or a later tab's.
+    func unpinClosed(_ id: String) {
+        guard let pin = closing[id] ?? nil, let index = pins.firstIndex(where: { $0.id == pin }) else { return }
+        pins.remove(at: index)
+        if pinnedRows.indices.contains(index) { pinnedRows.remove(at: index) }
     }
 
     func windowClosed(_ item: WindowItem) {
-        closed(item.id)
+        closing[item.id] = nil
         removingRows(where: { $0.id == item.id }) {
             items.removeAll { $0.id == item.id }
         }
     }
 
     /// Puts in the browser's tabs and the windows as they are after closing `tab`, which can take its window with it
-    /// or change that window's title.
+    /// or change that window's title. Or after trying to: the page can ask first, and the tab stay open.
     func tabClosed(_ tab: BrowserTab, leaving browserTabs: [BrowserTab], windows: [WindowItem]) {
-        closed(tab.id)
+        closing[tab.id] = nil
         removingRows(where: { $0.id == tab.id }) {
             tabs[tab.pid] = browserTabs
             items = windows

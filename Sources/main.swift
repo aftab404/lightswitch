@@ -234,7 +234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let opening = model.showCount
         WindowList.close(item) { [weak self] outcome in
             if outcome == .notClosable { NSSound.beep() }
-            guard let self, self.panel.isVisible, self.model.showCount == opening else { return }
+            guard let self, self.model.showCount == opening else { return }
+            if outcome == .closed { self.model.unpinClosed(item.id) }
+            guard self.panel.isVisible else { return }
             guard outcome == .closed else {
                 self.model.closeEnded(item.id)
                 return
@@ -265,7 +267,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             case .stillOpen: break
             case .notClosed: NSSound.beep()
             }
-            guard let self, self.panel.isVisible, self.model.showCount == opening else { return }
+            guard let self, self.model.showCount == opening else { return }
+            if outcome == .closed { self.model.unpinClosed(tab.id) }
+            guard self.panel.isVisible else { return }
             guard let tabs else {
                 self.model.closeEnded(tab.id)
                 return
