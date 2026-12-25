@@ -971,12 +971,14 @@ struct SwitcherView: View {
                         .padding(Layout.listPadding)
                     }
                     .scrollIndicators(.never)
-                    .id(model.showCount) // start scrolled to the top on every show
                     // Also when the list first comes up: where you were before can be further down than fits.
                     .onChange(of: model.selection, initial: true) { _, selection in
                         guard model.results.indices.contains(selection) else { return }
                         proxy.scrollTo(model.results[selection].id)
                     }
+                    // A new list, scrolled to the top, on every show and for every search. The old one can stay scrolled
+                    // to where the selected row isn't: scrolling it is worked out from the rows it had before.
+                    .id("\(model.showCount) \(model.query)")
                 }
             } else if !model.query.isEmpty {
                 separator
