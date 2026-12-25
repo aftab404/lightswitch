@@ -22,8 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// Browsers whose tabs are still being read for this opening, and the window list if it's waiting for them.
     private var tabReads: Set<pid_t> = []
     private var heldWindows: [WindowItem]?
-    /// Tab closes so far, so a slow window fetch for an earlier one can't put back a tab a later one closed.
-    private var tabCloses = 0
+    /// Each browser's tab closes in this opening, by pid, so a slow window fetch for an earlier one can't put back a tab
+    /// a later one closed.
+    private var tabCloses: [pid_t: Int] = [:]
     private var panelX: CGFloat = 0
     private var panelTop: CGFloat = 0
 
@@ -132,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // The welcome window asks about each browser itself, so trying the shortcut from there doesn't bring up prompts.
         tabReads = BrowserTabs.refresh(askingPermission: !welcome.isVisible)
         heldWindows = nil
+        tabCloses = [:]
         let opening = model.showCount
         WindowList.fetch { [weak self] items in
             // A slower fetch from an earlier opening mustn't replace this one's list.
@@ -218,21 +220,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private func close(_ tab: BrowserTab) {
         let opening = model.showCount
         let window = model.window(of: tab)
-        BrowserTabs.close(tab) { [weak self] tabs, closed in
-            if closed { WindowList.closed(VisitedTab(tab), of: tab.pid, in: window) } else { NSSound.beep() }
+        BrowserTabs.close(tab) { [weak self] outcome, tabs in
+            switch outcome {
+            case .closed: WindowList.closed(VisitedTab(tab), of: tab.pid, in: window)
+            case .stillOpen: break
+            case .notClosed: NSSound.beep()
+            }
             guard let self, self.panel.isVisible, self.model.showCount == opening else { return }
-            guard closed, let tabs else {
+            guard let tabs else {
                 self.model.closeEnded(tab.id)
                 return
             }
-            // Closing its last tab closes a window, and closing the one it shows changes its title. Closes run one at
-            // a time but these fetches don't, so only the one for the latest close may put its result in.
-            self.tabCloses += 1
-            let close = self.tabCloses
+            // Closing its last tab closes a window, and closing the one it shows changes its title. Closes in a browser
+            // run one at a time but these fetches don't, so only the one for its latest close may put its tabs in.
+            let close = self.tabCloses[tab.pid, default: 0] + 1
+            self.tabCloses[tab.pid] = close
             WindowList.fetch { [weak self] windows in
                 guard let self, self.panel.isVisible, self.model.showCount == opening else { return }
-                // A later close's result has this tab gone too.
-                guard self.tabCloses == close else { return self.model.closeEnded(tab.id) }
+                guard self.tabCloses[tab.pid] == close else { return self.model.closeEnded(tab.id) }
                 self.model.tabClosed(tab, leaving: tabs, windows: windows)
             }
         }

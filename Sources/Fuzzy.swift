@@ -141,8 +141,8 @@ enum Fuzzy {
 
     /// For text like web addresses, when `substringMatch` finds nothing: `pattern` as unbroken runs of at least two
     /// characters, each run after the first starting a new part of the text (after "/", ":", "." and the like), so
-    /// "local3000" finds "localhost:3000". A run started by a jump scores less than continuing a run would, so jumps
-    /// rank below unbroken matches. `allowedStart` can rule out runs starting at some positions.
+    /// "local3000" finds "localhost:3000". A run started by a jump scores less than continuing a run would, so an
+    /// unbroken match usually ranks higher. `allowedStart` can rule out runs starting at some positions.
     static func partsMatch(_ pattern: [Character], in text: Text, allowedStart: (Int) -> Bool = { _ in true }) -> Match? {
         let n = text.normalized.count, m = pattern.count
         guard m >= 2 * minimumRun, m <= n else { return nil }
@@ -192,9 +192,7 @@ enum Fuzzy {
         for j in 0..<n where lower[j] == pattern[0] && allowedStart(j) {
             if let match = best(0, at: j), match.score > found?.score ?? Int.min { found = match }
         }
-        // A run can start better than an unbroken match does (at the start of a word, not in the middle of one), so take
-        // off as much as that's worth.
-        return found.map { Match(score: $0.score - 10 * firstCharMultiplier, positions: $0.positions) }
+        return found.map { Match(score: $0.score, positions: $0.positions) }
     }
 
     /// The shortest term `typoMatch` tries. In shorter ones a single changed letter makes another word.

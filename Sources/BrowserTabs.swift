@@ -215,7 +215,7 @@ enum BrowserTabs {
             var selected = false
             do {
                 guard let browser else { throw AppleEventError(code: Int(procNotFound)) }
-                guard let target = counterpart(of: tab, in: try read(browser, askingPermission: false)) else {
+                guard let target = counterparts(of: tab, in: try read(browser, askingPermission: false)).first else {
                     throw AppleEventError(code: Int(errAENoSuchObject))
                 }
                 let events = AppleEvents(pid: tab.pid)
@@ -239,20 +239,28 @@ enum BrowserTabs {
         }
     }
 
-    /// Closes `tab`, then calls back on the main thread with its browser's tabs as they are afterwards (nil if they
-    /// couldn't be read) and whether the tab is gone. The tab is looked up again first: closing a tab moves the ones
-    /// after it in its window up a place, so the panel's copy may be behind. Closes run one at a time for that reason.
-    /// A tab that can't be found for sure isn't closed, and a page that asks whether to leave keeps its tab until the
-    /// user answers.
-    static func close(_ tab: BrowserTab, completion: @escaping @MainActor ([BrowserTab]?, Bool) -> Void) {
+    enum CloseOutcome {
+        case closed
+        /// The browser was told to, but still has it: most likely the page asks whether to leave first.
+        case stillOpen
+        /// The browser couldn't be asked, or has no tab that's this one for sure.
+        case notClosed
+    }
+
+    /// Closes `tab`, then calls back on the main thread with how that went and its browser's tabs as they are
+    /// afterwards, nil if they couldn't be read. The tab is looked up again first: closing a tab moves the ones after
+    /// it in its window up a place, so the panel's copy may be behind. Closes run one at a time for that reason.
+    static func close(_ tab: BrowserTab, completion: @escaping @MainActor (CloseOutcome, [BrowserTab]?) -> Void) {
         let browser = runningBrowsers().first { $0.pid == tab.pid }
         closing.async {
             var result: [BrowserTab]?
-            var closed = false
+            var outcome = CloseOutcome.notClosed
             do {
                 guard let browser else { throw AppleEventError(code: Int(procNotFound)) }
                 var tabs = try read(browser, askingPermission: false)
-                if let target = counterpart(of: tab, in: tabs) {
+                // Two drafts or searches can share an address, and closing the wrong one could lose work, so the title
+                // has to be the same too. If the page has changed it since, the fresh tabs show the new one.
+                if let target = counterparts(of: tab, in: tabs).first, target.title == tab.title {
                     let window = target.window.specifier
                     try AppleEvents(pid: tab.pid).send(target.dialect.close, .element(target.dialect.tab, index: target.index, of: window))
                     // The browser may take a moment to let go of it.
@@ -261,24 +269,25 @@ enum BrowserTabs {
                         usleep(50_000)
                         tabs = try read(browser, askingPermission: false)
                     }
-                    closed = !tabs.contains { $0.isSame(as: target) }
+                    outcome = tabs.contains { $0.isSame(as: target) } ? .stillOpen : .closed
                 }
                 result = tabs
             } catch {
                 NSLog("Lightswitch: could not close the \(tab.browserName) tab: \(error)")
             }
-            DispatchQueue.main.async { completion(result, closed) }
+            DispatchQueue.main.async { completion(outcome, result) }
         }
     }
 
     private static let closing = DispatchQueue(label: "Lightswitch.closing-tabs", qos: .userInitiated)
 
-    /// `tab` in a newer read of its browser: the tab in the same window with the same address and title, nearest its
-    /// old place. Address alone isn't enough: two drafts or searches can share one, and acting on the wrong one could
-    /// lose work. A tab whose page has changed its title since isn't found, which is the safe way to be wrong.
-    private static func counterpart(of tab: BrowserTab, in tabs: [BrowserTab]) -> BrowserTab? {
-        tabs.filter { $0.window == tab.window && $0.url == tab.url && $0.title == tab.title }
-            .min { abs($0.index - tab.index) < abs($1.index - tab.index) }
+    /// What could be `tab` in a newer read of its browser, likeliest first: the tabs in the same window with the same
+    /// address, the ones with the same title too before the others, nearest its old place.
+    private static func counterparts(of tab: BrowserTab, in tabs: [BrowserTab]) -> [BrowserTab] {
+        func distance(_ other: BrowserTab) -> (Int, Int) {
+            (other.title == tab.title ? 0 : 1, abs(other.index - tab.index))
+        }
+        return tabs.filter { $0.window == tab.window && $0.url == tab.url }.sorted { distance($0) < distance($1) }
     }
 
     private static func runningBrowsers() -> [RunningBrowser] {

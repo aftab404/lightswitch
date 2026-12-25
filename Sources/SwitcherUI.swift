@@ -200,6 +200,12 @@ final class SwitcherModel: ObservableObject {
 
     /// Where `row` is in `results` now. A window that's listed as its tabs now is there as its current tab.
     private func row(of row: Result) -> Int? {
+        // A tab's ID is its place, which another tab can have by now.
+        if let index = results.firstIndex(where: { $0.id == row.id && $0.title == row.title }) { return index }
+        if case .tab(let tab) = row.target, let index = results.firstIndex(where: {
+            guard case .tab(let other) = $0.target else { return false }
+            return other.pid == tab.pid && other.url == tab.url && other.title == tab.title
+        }) { return index }
         if let index = results.firstIndex(where: { $0.id == row.id }) { return index }
         guard case .window(let item) = row.target, let window = windowOrder(of: item) else { return nil }
         return results.firstIndex {
