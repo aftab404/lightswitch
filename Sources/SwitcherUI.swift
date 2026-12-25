@@ -102,6 +102,8 @@ final class SwitcherModel: ObservableObject {
 
     var items: [WindowItem] = [] {
         didSet {
+            // A window list read before an app quit can arrive after.
+            if !quit.isEmpty { items.removeAll { quit.contains($0.pid) } }
             keepingSelection {
                 matchTabWindows()
                 refilter()
@@ -139,6 +141,9 @@ final class SwitcherModel: ObservableObject {
     /// Whether the user has typed or moved the selection since the panel opened. Until then it follows where they were
     /// before, which can be a tab that's only listed once its browser's tabs arrive.
     private var selectionMovedByUser = false
+    /// Apps that quit while the panel was open, whose windows and tabs mustn't come back with a list or read that
+    /// started before.
+    private var quit: Set<pid_t> = []
 
     // Must mirror SwitcherView's layout: each section below the search bar adds a 1pt separator.
     var height: CGFloat {
@@ -168,10 +173,12 @@ final class SwitcherModel: ObservableObject {
         closing = []
         items = []
         selectionMovedByUser = false
+        quit = []
         showCount += 1
     }
 
     func setTabs(_ browserTabs: [BrowserTab], of pid: pid_t) {
+        guard !quit.contains(pid) else { return }
         keepingSelection {
             tabs[pid] = browserTabs
             matchTabWindows()
@@ -325,6 +332,7 @@ final class SwitcherModel: ObservableObject {
     }
 
     func appQuit(_ pid: pid_t) {
+        quit.insert(pid)
         guard tabs[pid] != nil || items.contains(where: { $0.pid == pid }) else { return }
         removingRows(where: { $0.pid == pid }) {
             tabs[pid] = nil

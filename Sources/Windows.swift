@@ -71,6 +71,8 @@ private enum OtherSpaces {
     /// Each app's search that ran out of time before it found all its windows, to carry on with.
     private static var searches: [pid_t: Search] = [:]
     private static var searching: Set<pid_t> = []
+    /// Apps forgotten while a search of theirs was still running, whose results mustn't be kept.
+    private static var forgottenWhileSearching: Set<pid_t> = []
 
     private struct Search {
         var windowIDs: Set<CGWindowID>
@@ -97,6 +99,7 @@ private enum OtherSpaces {
         lock.lock()
         known[pid] = nil
         searches[pid] = nil
+        if searching.contains(pid) { forgottenWhileSearching.insert(pid) }
         lock.unlock()
     }
 
@@ -170,8 +173,10 @@ private enum OtherSpaces {
 
         lock.lock()
         searching.remove(pid)
-        known[pid, default: [:]].merge(found) { _, new in new }
-        searches[pid] = remaining.isEmpty ? nil : search
+        if forgottenWhileSearching.remove(pid) == nil {
+            known[pid, default: [:]].merge(found) { _, new in new }
+            searches[pid] = remaining.isEmpty ? nil : search
+        }
         lock.unlock()
         return found
     }
@@ -371,7 +376,9 @@ enum WindowList {
             visited.markPrevious(in: &items, current: current?.windowID) { unlistedRow(for: $0, apps: apps) }
 
             DispatchQueue.main.async {
-                if let current { remember(current) }
+                // Only if you're still in that app: a fetch that took a while mustn't put back a window you've left
+                // since, or one of an app that has quit.
+                if let current, NSWorkspace.shared.frontmostApplication?.processIdentifier == current.pid { remember(current) }
                 completion(items.map { item in
                     var item = item
                     item.icon = icons[item.pid] ?? nil
