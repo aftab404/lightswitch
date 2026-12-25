@@ -102,13 +102,15 @@ final class SwitcherModel: ObservableObject {
 
     var items: [WindowItem] = [] {
         didSet {
-            matchTabWindows()
-            refilter()
+            keepingSelection {
+                matchTabWindows()
+                refilter()
+            }
         }
     }
     /// Installed apps to offer when the query matches them.
     var apps: [InstalledApp] = [] {
-        didSet { refilter() }
+        didSet { keepingSelection { refilter() } }
     }
     /// The tabs of each browser that could be read, by pid. They're listed in place of that browser's windows:
     /// a browser window's row is just its current tab.
@@ -170,14 +172,21 @@ final class SwitcherModel: ObservableObject {
     }
 
     func setTabs(_ browserTabs: [BrowserTab], of pid: pid_t) {
+        keepingSelection {
+            tabs[pid] = browserTabs
+            matchTabWindows()
+            refilter()
+        }
+    }
+
+    /// Makes a change to what's listed (windows, tabs or apps arriving while the list is up) without moving the
+    /// selection off the row the user picked, so Return or ⌘W acts on that row. Until the user types or moves, the
+    /// selection is where they were before, which the change can bring. After that it stays on its row, except at the
+    /// top of a search, which stays on the best match.
+    private func keepingSelection(_ change: () -> Void) {
         let selected = results.indices.contains(selection) ? results[selection] : nil
         let position = selection
-        tabs[pid] = browserTabs
-        matchTabWindows()
-        refilter()
-        // The list can be up already. Until the user types or moves, the selection is where they were before, which
-        // can be one of these tabs. After that it stays on its row, except at the top of a search, which stays on the
-        // best match.
+        change()
         guard selectionMovedByUser, let selected, query.isEmpty || position > 0 else { return }
         selection = row(of: selected) ?? min(position, max(results.count - 1, 0))
     }
