@@ -69,6 +69,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         model.onQuit = { pid in
             if NSRunningApplication(processIdentifier: pid)?.terminate() != true { NSSound.beep() }
         }
+        model.onMinimize = { [weak self] item in self?.minimize(item) }
+        model.onHide = { pid in
+            // `hide` says false for apps it does hide, so see what came of it.
+            let app = NSRunningApplication(processIdentifier: pid)
+            app?.hide()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if app?.isHidden != true { NSSound.beep() }
+            }
+        }
+        // Hidden with ⌘H from the panel, or some other way while it's open.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didHideApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.panel.isVisible else { return }
+                self.model.appHidden(pid)
+            }
+        }
         // Quit with ⌘Q from the panel, or some other way while it's open. An app that asks about unsaved changes
         // first quits once the user has answered, if they let it.
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -205,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         WindowList.visited(VisitedTab(tab), in: window)
     }
 
-    // The panel stays open while windows and tabs close, so several can be closed in a row.
+    // The panel stays open while windows and tabs close or minimize, so several can be done in a row.
 
     private func close(_ item: WindowItem) {
         let opening = model.showCount
@@ -221,6 +241,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             if BrowserTabs.running.contains(where: { $0.pid == item.pid }) {
                 BrowserTabs.refresh(askingPermission: false)
             }
+        }
+    }
+
+    private func minimize(_ item: WindowItem) {
+        let opening = model.showCount
+        WindowList.minimize(item) { [weak self] isMinimized in
+            if !isMinimized { NSSound.beep() }
+            guard let self, isMinimized, self.panel.isVisible, self.model.showCount == opening else { return }
+            self.model.windowMinimized(item)
         }
     }
 

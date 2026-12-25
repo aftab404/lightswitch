@@ -190,8 +190,8 @@ struct WindowItem: Identifiable {
     /// nil for a row that stands for the app itself, when we can't reach a window of it to show (e.g. it has none, or
     /// they're on another Space and its main window can't be reached).
     let element: AXUIElement?
-    let isMinimized: Bool
-    let isAppHidden: Bool
+    var isMinimized: Bool
+    var isAppHidden: Bool
     var icon: NSImage?
     /// 0 for a row that stands for the app.
     var windowID: CGWindowID = 0
@@ -206,10 +206,9 @@ struct WindowItem: Identifiable {
     var displayTitle: String { title.isEmpty ? appName : title }
 
     var badge: String? {
-        if element == nil { return "App" }
         if isMinimized { return "Minimized" }
         if isAppHidden { return "Hidden" }
-        return nil
+        return element == nil ? "App" : nil
     }
 }
 
@@ -861,5 +860,37 @@ extension WindowList {
         }
         // The list only has this Space's windows and minimized ones.
         return id == 0 || OrderedIn.any([id]) != false
+    }
+}
+
+// MARK: Minimizing windows
+
+extension WindowList {
+    /// Minimizes the window, then calls back on the main thread with whether it did. One in full screen can't be, nor one
+    /// whose minimize button is turned off.
+    static func minimize(_ item: WindowItem, completion: @escaping @MainActor (Bool) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var isMinimized = false
+            if let window = item.element, canMinimize(window) {
+                AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+                // It only says so once it's in the Dock, which takes about half a second.
+                let deadline = Date() + 2
+                repeat {
+                    isMinimized = attribute(window, kAXMinimizedAttribute) as? Bool ?? false
+                    if isMinimized { break }
+                    usleep(50_000)
+                } while Date() < deadline
+            }
+            DispatchQueue.main.async { completion(isMinimized) }
+        }
+    }
+
+    private static func canMinimize(_ window: AXUIElement) -> Bool {
+        if attribute(window, "AXFullScreen") as? Bool == true { return false }
+        // Some windows that draw their own title bar have no button, but minimize all the same.
+        guard let value = attribute(window, kAXMinimizeButtonAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return true }
+        let button = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(button, 0.3)
+        return attribute(button, kAXEnabledAttribute) as? Bool != false
     }
 }

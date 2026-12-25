@@ -152,6 +152,8 @@ final class SwitcherModel: ObservableObject {
     var onCloseWindow: (WindowItem) -> Void = { _ in }
     var onCloseTab: (BrowserTab) -> Void = { _ in }
     var onQuit: (pid_t) -> Void = { _ in }
+    var onMinimize: (WindowItem) -> Void = { _ in }
+    var onHide: (pid_t) -> Void = { _ in }
     /// Whether every row that has one shows its number, which they do while ⌘ is held. Pinned rows always do.
     @Published private(set) var showsNumbers = false
     private var showingNumbers: DispatchWorkItem?
@@ -529,7 +531,13 @@ final class SwitcherModel: ObservableObject {
     }
 
     private func row(for tab: BrowserTab) -> Result {
-        Result(tab, badge: window(of: tab)?.badge)
+        Result(tab, badge: badge(ofWindow: tab.windowOrder, of: tab.pid))
+    }
+
+    /// The badge of a browser window's tabs: the window's own, or if it has no row here, "Hidden" if its browser is.
+    private func badge(ofWindow window: Int, of pid: pid_t) -> String? {
+        if let item = tabWindowRows[pid]?[window] { return item.badge }
+        return isHidden(pid) ? "Hidden" : nil
     }
 
     // MARK: Closing and quitting
@@ -620,6 +628,55 @@ final class SwitcherModel: ObservableObject {
         }
     }
 
+    // MARK: Minimizing and hiding
+
+    /// ⌘M: minimizes the selected window, or the one the selected tab is in. An app's row has no window to minimize, and
+    /// a tab's window can be one Accessibility couldn't reach.
+    func minimizeSelected() {
+        let window: WindowItem? = switch results.indices.contains(selection) ? results[selection].target : nil {
+        case .window(let item): item
+        case .tab(let tab): self.window(of: tab)
+        case .app, nil: nil
+        }
+        guard let window, window.element != nil, !window.isMinimized else {
+            NSSound.beep()
+            return
+        }
+        selectionMovedByUser = true
+        onMinimize(window)
+    }
+
+    /// ⌘H: hides the app the selected row belongs to.
+    func hideSelected() {
+        guard results.indices.contains(selection), let pid = results[selection].pid, !isHidden(pid) else {
+            NSSound.beep()
+            return
+        }
+        selectionMovedByUser = true
+        onHide(pid)
+    }
+
+    private func isHidden(_ pid: pid_t) -> Bool {
+        items.contains { $0.pid == pid && $0.isAppHidden }
+    }
+
+    // Both leave the rows where they are, with their new badge. The next time the panel opens they're further down, with
+    // the others that were put away.
+
+    func windowMinimized(_ item: WindowItem) {
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[index].isMinimized = true
+    }
+
+    func appHidden(_ pid: pid_t) {
+        guard items.contains(where: { $0.pid == pid }), !isHidden(pid) else { return }
+        items = items.map { item in
+            var item = item
+            if item.pid == pid { item.isAppHidden = true }
+            return item
+        }
+    }
+
     // MARK: VoiceOver
 
     /// Shown and announced in place of the list when the query matches nothing.
@@ -679,7 +736,7 @@ final class SwitcherModel: ObservableObject {
             var listedWindows: [pid_t: Set<Int>] = [:]
             func list(window: Int, of pid: pid_t) {
                 let windowTabs = (tabs[pid] ?? []).filter { $0.windowOrder == window }
-                let badge = tabWindowRows[pid]?[window]?.badge
+                let badge = badge(ofWindow: window, of: pid)
                 let visited = windowTabs.filter { !$0.isActive && $0.id == previousTab?.id }
                 let others = windowTabs.filter { !$0.isActive && $0.id != previousTab?.id }
                 for tab in windowTabs.filter(\.isActive) + visited + others {
@@ -1060,8 +1117,8 @@ final class SwitcherPanel: NSPanel {
                                      kVK_ANSI_8, kVK_ANSI_9]
 
     // There's no main menu in an agent app, so wire up the usual text editing shortcuts here, ⌘J and ⌘K to move down and
-    // up as in Vim, ⌘1 to ⌘9 to go to a row, and ⌘P, ⌘W and ⌘Q for the selected one. Taking ⌘Q here also means it can
-    // never quit Lightswitch itself.
+    // up as in Vim, ⌘1 to ⌘9 to go to a row, and ⌘P, ⌘W, ⌘M, ⌘H and ⌘Q for the selected one. Taking ⌘Q here also means it
+    // can never quit Lightswitch itself.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command, let key = event.charactersIgnoringModifiers {
@@ -1069,15 +1126,17 @@ final class SwitcherPanel: NSPanel {
                 if !event.isARepeat { model.pick(index + 1) }
                 return true
             }
-            if key == "w" || key == "q" || key == "p" {
+            let command: (() -> Void)? = switch key {
+            case "w": model.closeSelected
+            case "m": model.minimizeSelected
+            case "h": model.hideSelected
+            case "q": model.quitSelected
+            case "p": model.togglePin
+            default: nil
+            }
+            if let command {
                 // Holding the keys down doesn't go on to close, quit or pin whatever's selected next.
-                if !event.isARepeat {
-                    switch key {
-                    case "w": model.closeSelected()
-                    case "q": model.quitSelected()
-                    default: model.togglePin()
-                    }
-                }
+                if !event.isARepeat { command() }
                 return true
             }
             if key == "j" || key == "k" {
