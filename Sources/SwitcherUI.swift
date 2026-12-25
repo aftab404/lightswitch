@@ -643,6 +643,7 @@ final class SwitcherModel: ObservableObject {
             return
         }
         selectionMovedByUser = true
+        pendingPick = nil
         onMinimize(window)
     }
 
@@ -653,6 +654,7 @@ final class SwitcherModel: ObservableObject {
             return
         }
         selectionMovedByUser = true
+        pendingPick = nil
         onHide(pid)
     }
 

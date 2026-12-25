@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// Each browser's tab closes in this opening, by pid, so a slow window fetch for an earlier one can't put back a tab
     /// a later one closed.
     private var tabCloses: [pid_t: Int] = [:]
+    /// Apps told to hide that haven't yet.
+    private var hiding: Set<pid_t> = []
     private var panelX: CGFloat = 0
     private var panelTop: CGFloat = 0
 
@@ -70,12 +72,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             if NSRunningApplication(processIdentifier: pid)?.terminate() != true { NSSound.beep() }
         }
         model.onMinimize = { [weak self] item in self?.minimize(item) }
-        model.onHide = { pid in
-            // `hide` says false for apps it does hide, so see what came of it.
-            let app = NSRunningApplication(processIdentifier: pid)
-            app?.hide()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                if app?.isHidden != true { NSSound.beep() }
+        model.onHide = { [weak self] pid in
+            // `hide` says false for apps it does hide, so see what comes of it.
+            self?.hiding.insert(pid)
+            NSRunningApplication(processIdentifier: pid)?.hide()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                if self?.hiding.remove(pid) != nil { NSSound.beep() }
             }
         }
         // Hidden with ⌘H from the panel, or some other way while it's open.
@@ -85,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             guard let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
             else { return }
             MainActor.assumeIsolated {
+                self?.hiding.remove(pid)
                 guard let self, self.panel.isVisible else { return }
                 self.model.appHidden(pid)
             }
