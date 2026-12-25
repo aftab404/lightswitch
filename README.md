@@ -46,7 +46,7 @@ The icon is drawn by `icon/make-icon.swift`; run `swift icon/make-icon.swift` to
 ## Updates and problem reports
 
 - **Check for Updates…** in the menu bar icon asks GitHub for the latest release and offers to download it if it's newer than yours. That's the only time Lightswitch contacts the network, and only when you choose it: it never checks on its own, and the request says nothing about you or your Mac, only which version of Lightswitch is asking. To install an update, quit Lightswitch, open the disk image and drag Lightswitch into Applications, replacing the old copy. Then confirm the new version with **Open Anyway** and allow Accessibility again in the welcome window, as above.
-- **Report a Problem…** opens a new GitHub issue in your browser with your Lightswitch and macOS versions and your Mac's type (Apple silicon or Intel) filled in, and nothing else. Nothing is sent until you submit it there.
+- **Report a Problem…** opens a new GitHub issue in your browser with your Lightswitch and macOS versions and your Mac's type (Apple silicon or Intel) filled in, and nothing else. GitHub receives those details when the page opens; nothing is posted until you submit it there.
 - **About Lightswitch** shows which version you have.
 
 ## Notes

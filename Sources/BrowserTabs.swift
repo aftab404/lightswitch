@@ -164,6 +164,12 @@ enum BrowserTabs {
     /// The last error logged for each browser, so a denied permission isn't logged on every open.
     private static var loggedErrors: [pid_t: Int] = [:]
 
+    /// A browser quit: its process ID can come back as another app's.
+    static func forget(pid: pid_t) {
+        loggedErrors[pid] = nil
+    }
+
+
     /// Starts reading the tabs of every supported browser that's running, unless a read of it is still going.
     /// Without `askingPermission`, a browser the user hasn't been asked about yet is skipped rather than prompted for.
     /// Returns the browsers being read, each of which will call `onUpdate`.

@@ -122,7 +122,9 @@ enum Updates {
         guard let version = Version(release.tagName) else {
             return .failure(.unexpected("The latest release has an unexpected version, “\(release.tagName)”."))
         }
-        return .success(Release(version: version, page: release.htmlURL ?? releases, notes: release.body ?? ""))
+        // Only ever this project's pages on GitHub, whatever the answer says.
+        let page = release.htmlURL.flatMap { $0.absoluteString.hasPrefix(releases.absoluteString + "/") ? $0 : nil }
+        return .success(Release(version: version, page: page ?? releases, notes: release.body ?? ""))
     }
 
     /// The alert for the outcome of a check, and the link each of its buttons opens (nil: just closes it).
@@ -248,12 +250,17 @@ enum Updates {
         if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
             let all = NSRange(location: 0, length: result.length)
             for match in detector.matches(in: result.string, range: all) {
-                if let url = match.url, result.attribute(.link, at: match.range.location, effectiveRange: nil) == nil {
+                if let url = match.url, isWebLink(url), result.attribute(.link, at: match.range.location, effectiveRange: nil) == nil {
                     result.addAttribute(.link, value: url, range: match.range)
                 }
             }
         }
         return result
+    }
+
+    /// Release notes can link to web pages, not to files or other apps.
+    private static func isWebLink(_ url: URL) -> Bool {
+        ["https", "http"].contains(url.scheme?.lowercased())
     }
 
     private static func inline(_ markdown: String, font: NSFont) -> NSAttributedString {
@@ -271,7 +278,7 @@ enum Updates {
             }
             if intent.contains(.emphasized) { runFont = NSFontManager.shared.convert(runFont, toHaveTrait: .italicFontMask) }
             var attributes: [NSAttributedString.Key: Any] = [.font: runFont]
-            if let link = run.link { attributes[.link] = link }
+            if let link = run.link, isWebLink(link) { attributes[.link] = link }
             result.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attributes))
         }
         return result

@@ -59,8 +59,9 @@ enum About {
         NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
 
-    /// Opens a new GitHub issue in the browser with the versions filled in. Nothing is sent until the user submits it there,
-    /// and the report holds nothing about their windows, tabs or apps.
+    /// Opens a new GitHub issue in the browser with the versions filled in. They're in the page's address, so GitHub gets
+    /// them when it opens, but nothing is posted until the user submits it there. The report holds nothing about their
+    /// windows, tabs or apps.
     static func reportProblem() {
         NSWorkspace.shared.open(problemReportURL)
     }

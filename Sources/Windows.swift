@@ -265,6 +265,8 @@ enum WindowList {
         }
         center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            recentPIDs.removeAll { $0 == app.processIdentifier }
+            BrowserTabs.forget(pid: app.processIdentifier)
             stopWatchingWindows(of: app.processIdentifier)
         }
         center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in

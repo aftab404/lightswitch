@@ -432,7 +432,8 @@ final class SwitcherModel: ObservableObject {
             for (index, item) in items.enumerated() {
                 if isListedAsTabs(item) { continue }
                 let title = Array(item.displayTitle)
-                guard let match = Self.match(terms, title: title, app: Array(item.appName)) else { continue }
+                // Without a title of its own it's listed by its app's name, which mustn't match twice ("notesnotes").
+                guard let match = Self.match(terms, title: title, app: item.title.isEmpty ? [] : Array(item.appName)) else { continue }
                 var result = Result(item)
                 result.titleHits = match.hits.filter { $0 < title.count }
                 if item.element != nil { // an app row's title is the app name already

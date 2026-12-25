@@ -111,7 +111,8 @@ struct Shortcut: Equatable, CustomStringConvertible {
     /// The shortcut chosen with Change Shortcut…, or ⌘Space.
     static var saved: Shortcut {
         let defaults = UserDefaults.standard
-        guard let keyCode = (defaults.object(forKey: keyCodeKey) as? Int).flatMap({ UInt32(exactly: $0) }),
+        // Key codes are 16 bits. A bigger one, from a damaged or hand-edited setting, would crash looking up its name.
+        guard let keyCode = (defaults.object(forKey: keyCodeKey) as? Int).flatMap({ UInt16(exactly: $0) }).map(UInt32.init),
               let modifiers = (defaults.object(forKey: modifiersKey) as? Int).flatMap({ UInt32(exactly: $0) }) else { return .standard }
         let shortcut = Shortcut(keyCode: keyCode, modifiers: modifiers)
         return shortcut.hasModifier ? shortcut : .standard
