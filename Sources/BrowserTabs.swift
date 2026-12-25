@@ -201,38 +201,48 @@ enum BrowserTabs {
     }
 
     /// Makes `tab` the one its window shows and puts that window in front of the browser's others, then calls
-    /// back on the main thread, whether or not that worked.
-    static func select(_ tab: BrowserTab, completion: @escaping @MainActor () -> Void) {
+    /// back on the main thread with whether it did. The tab is looked up again first, as for closing: tabs may have
+    /// closed or moved since the panel read them, and the old place could now hold another tab.
+    static func select(_ tab: BrowserTab, completion: @escaping @MainActor (Bool) -> Void) {
+        let browser = runningBrowsers().first { $0.pid == tab.pid }
         DispatchQueue.global(qos: .userInteractive).async {
-            let events = AppleEvents(pid: tab.pid)
-            let window = tab.window.specifier
+            var selected = false
             do {
-                switch tab.dialect {
+                guard let browser else { throw AppleEventError(code: Int(procNotFound)) }
+                guard let target = counterpart(of: tab, in: try read(browser, askingPermission: false)) else {
+                    throw AppleEventError(code: Int(errAENoSuchObject))
+                }
+                let events = AppleEvents(pid: tab.pid)
+                let window = target.window.specifier
+                switch target.dialect {
                 case .chromium:
-                    try events.set(.property(Code.activeTabIndex, of: window), to: NSAppleEventDescriptor(int32: Int32(tab.index)))
+                    try events.set(.property(Code.activeTabIndex, of: window), to: NSAppleEventDescriptor(int32: Int32(target.index)))
                 case .safari:
-                    try events.set(.property(Code.currentTab, of: window), to: .element(Code.safariTab, index: tab.index, of: window))
+                    try events.set(.property(Code.currentTab, of: window), to: .element(Code.safariTab, index: target.index, of: window))
                 case .arc(let terms):
-                    try events.send(terms.select, .element(terms.tab, index: tab.index, of: window))
+                    try events.send(terms.select, .element(terms.tab, index: target.index, of: window))
                 }
                 // A minimized window would stay in the Dock. Safari calls it "miniaturized", with the same code.
                 try? events.set(.property(Code.minimized, of: window), to: NSAppleEventDescriptor(boolean: false))
                 try? events.set(.property(Code.index, of: window), to: NSAppleEventDescriptor(int32: 1))
+                selected = true
             } catch {
                 NSLog("Lightswitch: could not switch to the \(tab.browserName) tab: \(error)")
             }
-            DispatchQueue.main.async { completion() }
+            DispatchQueue.main.async { completion(selected) }
         }
     }
 
-    /// Closes `tab`, then calls back on the main thread with its browser's tabs as they are afterwards, or nil if it
-    /// couldn't be closed. The tab is looked up again first: closing a tab moves the ones after it in its window up a
-    /// place, so the panel's copy may be behind. Closes run one at a time for that reason. A page that asks whether to
-    /// leave keeps its tab until the user answers.
-    static func close(_ tab: BrowserTab, completion: @escaping @MainActor ([BrowserTab]?) -> Void) {
+    /// Closes `tab`, then calls back on the main thread with its browser's tabs as they are afterwards (nil if they
+    /// couldn't be read) and whether the tab is gone. The tab is looked up again first: closing a tab moves the ones
+    /// after it in its window up a place, so the panel's copy may be behind. Closes run one at a time for that reason.
+    /// A tab that can't be found for sure isn't closed, and a page that asks whether to leave keeps its tab until the
+    /// user answers.
+    static func close(_ tab: BrowserTab, completion: @escaping @MainActor ([BrowserTab]?, Bool) -> Void) {
         let browser = runningBrowsers().first { $0.pid == tab.pid }
         closing.async {
             var result: [BrowserTab]?
+            var closed = false
             do {
                 guard let browser else { throw AppleEventError(code: Int(procNotFound)) }
                 var tabs = try read(browser, askingPermission: false)
@@ -245,24 +255,24 @@ enum BrowserTabs {
                         usleep(50_000)
                         tabs = try read(browser, askingPermission: false)
                     }
+                    closed = !tabs.contains { $0.isSame(as: target) }
                 }
                 result = tabs
             } catch {
                 NSLog("Lightswitch: could not close the \(tab.browserName) tab: \(error)")
             }
-            DispatchQueue.main.async { completion(result) }
+            DispatchQueue.main.async { completion(result, closed) }
         }
     }
 
     private static let closing = DispatchQueue(label: "Lightswitch.closing-tabs", qos: .userInitiated)
 
-    /// `tab` in a newer read of its browser: the tab in the same window with the same address, preferably with the
-    /// same title too, nearest its old place.
+    /// `tab` in a newer read of its browser: the tab in the same window with the same address and title, nearest its
+    /// old place. Address alone isn't enough: two drafts or searches can share one, and acting on the wrong one could
+    /// lose work. A tab whose page has changed its title since isn't found, which is the safe way to be wrong.
     private static func counterpart(of tab: BrowserTab, in tabs: [BrowserTab]) -> BrowserTab? {
-        func distance(_ other: BrowserTab) -> (Int, Int) {
-            (other.title == tab.title ? 0 : 1, abs(other.index - tab.index))
-        }
-        return tabs.filter { $0.window == tab.window && $0.url == tab.url }.min { distance($0) < distance($1) }
+        tabs.filter { $0.window == tab.window && $0.url == tab.url && $0.title == tab.title }
+            .min { abs($0.index - tab.index) < abs($1.index - tab.index) }
     }
 
     private static func runningBrowsers() -> [RunningBrowser] {

@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// Browsers whose tabs are still being read for this opening, and the window list if it's waiting for them.
     private var tabReads: Set<pid_t> = []
     private var heldWindows: [WindowItem]?
+    /// Tab closes so far, so a slow window fetch for an earlier one can't put back a tab a later one closed.
+    private var tabCloses = 0
     private var panelX: CGFloat = 0
     private var panelTop: CGFloat = 0
 
@@ -164,11 +166,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private func switchTo(_ tab: BrowserTab, window: WindowItem?) {
         recordCurrentTab()
         hide()
-        BrowserTabs.select(tab) {
-            // Once the browser has put the tab's window in front of its others, so its front window is that one.
+        BrowserTabs.select(tab) { selected in
+            // Once the browser has put the tab's window in front of its others, so its front window is that one. If
+            // the tab couldn't be found, its window still comes forward, but you weren't taken to the tab.
+            if !selected { NSSound.beep() }
             let window = window ?? WindowList.frontWindow(of: tab.pid)
             WindowList.focus(window)
-            WindowList.visited(VisitedTab(tab), in: window)
+            if selected { WindowList.visited(VisitedTab(tab), in: window) }
         }
     }
 
@@ -206,16 +210,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private func close(_ tab: BrowserTab) {
         let opening = model.showCount
         let window = model.window(of: tab)
-        BrowserTabs.close(tab) { [weak self] tabs in
-            if tabs == nil { NSSound.beep() } else { WindowList.closed(VisitedTab(tab), of: tab.pid, in: window) }
+        BrowserTabs.close(tab) { [weak self] tabs, closed in
+            if closed { WindowList.closed(VisitedTab(tab), of: tab.pid, in: window) } else { NSSound.beep() }
             guard let self, self.panel.isVisible, self.model.showCount == opening else { return }
-            guard let tabs else {
+            guard closed, let tabs else {
                 self.model.closeEnded(tab.id)
                 return
             }
-            // Closing its last tab closes a window, and closing the one it shows changes its title.
+            // Closing its last tab closes a window, and closing the one it shows changes its title. Closes run one at
+            // a time but these fetches don't, so only the one for the latest close may put its result in.
+            self.tabCloses += 1
+            let close = self.tabCloses
             WindowList.fetch { [weak self] windows in
                 guard let self, self.panel.isVisible, self.model.showCount == opening else { return }
+                // A later close's result has this tab gone too.
+                guard self.tabCloses == close else { return self.model.closeEnded(tab.id) }
                 self.model.tabClosed(tab, leaving: tabs, windows: windows)
             }
         }
