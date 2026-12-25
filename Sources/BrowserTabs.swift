@@ -8,6 +8,8 @@ struct BrowserTab {
     let icon: NSImage?
     fileprivate let dialect: Dialect
     fileprivate let window: WindowRef
+    /// Its window's ID in the browser's scripting, if its windows say it in Accessibility too.
+    fileprivate let windowID: String?
     /// Its window's titles when it was read: its name in the browser's scripting, and its current tab's title.
     /// Accessibility's title for the window is one of them, maybe followed by the browser's name.
     let windowTitles: [String]
@@ -44,7 +46,12 @@ struct BrowserTab {
 
     /// Whether `other` is this tab, as read at another time, still in the same place.
     fileprivate func isSame(as other: BrowserTab) -> Bool {
-        window == other.window && index == other.index && url == other.url && title == other.title
+        isInSameWindow(as: other) && index == other.index && url == other.url && title == other.title
+    }
+
+    /// A window that goes by position can have another one by now, unless its ID is known.
+    fileprivate func isInSameWindow(as other: BrowserTab) -> Bool {
+        windowID == nil ? window == other.window : windowID == other.windowID
     }
 
     fileprivate init(browser: RunningBrowser, dialect: Dialect, window: ListedWindow, windowOrder: Int,
@@ -54,6 +61,7 @@ struct BrowserTab {
         icon = browser.icon
         self.dialect = dialect
         self.window = window.ref
+        windowID = window.id
         windowTitles = Array(Set([window.name, window.activeTitle].compactMap { $0 }.filter { !$0.isEmpty }))
         self.windowOrder = windowOrder
         self.index = index
@@ -161,6 +169,7 @@ enum BrowserTabs {
     /// Called on the main thread after each read of a browser's tabs, with nil if they couldn't be read.
     static var onUpdate: @MainActor (_ pid: pid_t, _ tabs: [BrowserTab]?) -> Void = { _, _ in }
 
+    private static let dia = "company.thebrowser.dia"
     private static let browsers: [String: Family] = [
         "com.google.Chrome": .chromium,
         "com.brave.Browser": .chromium,
@@ -168,6 +177,7 @@ enum BrowserTabs {
         "com.vivaldi.Vivaldi": .chromium,
         "org.chromium.Chromium": .chromium,
         "company.thebrowser.Browser": .arc,
+        dia: .dia,
         "com.apple.Safari": .safari,
     ]
 
@@ -214,12 +224,23 @@ enum BrowserTabs {
         return reading
     }
 
-    /// How well `title`, a window's title from Accessibility, fits `tab`'s window: the length of the window title
-    /// it is or starts with, so higher is closer, or nil if it's another window. Chromium browsers shorten long
-    /// window names in the middle for scripting, while Accessibility gets the current tab's full title with the
-    /// browser's name added: "Inbox - Google Chrome" for "Inbox".
-    static func windowTitleFit(_ title: String, _ tab: BrowserTab) -> Int? {
-        tab.windowTitles.filter { title == $0 || title.hasPrefix($0 + " - ") }.map(\.count).max()
+    /// How well `item`, a window from Accessibility, fits `tab`'s window: the length of the window title its own is or
+    /// starts with, so higher is closer, or nil if it's another window. Chromium browsers shorten long window names in
+    /// the middle for scripting, while Accessibility gets the current tab's full title with the browser's name added:
+    /// "Inbox - Google Chrome" for "Inbox".
+    static func windowFit(_ item: WindowItem, _ tab: BrowserTab) -> Int? {
+        if let id = item.browserWindowID, let windowID = tab.windowID { return id == windowID ? .max : nil }
+        return tab.windowTitles.filter { item.title == $0 || item.title.hasPrefix($0 + " - ") }.map(\.count).max()
+    }
+
+    /// Whether the browser's windows say in Accessibility what its scripting calls them. Dia's do, and need to: their
+    /// titles start with the Space's name and cut the tab's short ("Work: Quarterly plan…").
+    static func namesWindows(_ bundleID: String?) -> Bool { bundleID == dia }
+
+    /// The scripting ID in the Accessibility identifier of one of those windows, "bigBrowserWindow_" and the ID.
+    static func windowID(inIdentifier identifier: String) -> String? {
+        guard let prefix = identifier.range(of: "BrowserWindow_"), prefix.upperBound < identifier.endIndex else { return nil }
+        return String(identifier[prefix.upperBound...])
     }
 
     /// Makes `tab` the one its window shows and puts that window in front of the browser's others, then calls
@@ -303,7 +324,7 @@ enum BrowserTabs {
         func distance(_ other: BrowserTab) -> (Int, Int) {
             (other.title == tab.title ? 0 : 1, abs(other.index - tab.index))
         }
-        return tabs.filter { $0.window == tab.window && $0.url == tab.url }.sorted { distance($0) < distance($1) }
+        return tabs.filter { $0.isInSameWindow(as: tab) && $0.url == tab.url }.sorted { distance($0) < distance($1) }
     }
 
     private static func runningBrowsers() -> [RunningBrowser] {
@@ -329,10 +350,13 @@ enum BrowserTabs {
         case .safari:
             dialect = .safari
             windows = try safariWindows(events)
-        case .arc:
-            guard let terms = ArcTerms(app: browser.bundleURL) else { throw AppleEventError(code: Int(errAEEventNotHandled)) }
+        case .arc, .dia:
+            let isDia = browser.family == .dia
+            guard let terms = ArcTerms(app: browser.bundleURL, select: isDia ? "focus" : "select") else {
+                throw AppleEventError(code: Int(errAEEventNotHandled))
+            }
             dialect = .arc(terms)
-            windows = try arcWindows(events, terms: terms)
+            windows = try arcWindows(events, terms: terms, readingIDs: isDia)
         }
 
         return windows.enumerated().flatMap { order, window in
@@ -391,9 +415,14 @@ enum BrowserTabs {
         }
     }
 
-    /// Arc can't find a window again by its ID, so windows go by position, and it marks the current tab by ID.
-    private static func arcWindows(_ events: AppleEvents, terms: ArcTerms) throws -> [ListedWindow] {
-        let names = try events.get(.property(Code.name, of: .every(Code.window))).listItems
+    /// Arc can't find a window again by its ID, so windows go by position, and it marks the current tab by ID. The same
+    /// goes for Dia, whose window IDs are read to tell which is which. A Dia window's tabs are the ones in the Space it
+    /// shows.
+    private static func arcWindows(_ events: AppleEvents, terms: ArcTerms, readingIDs: Bool) throws -> [ListedWindow] {
+        let windows = NSAppleEventDescriptor.every(Code.window)
+        let names = try events.get(.property(Code.name, of: windows)).listItems
+        let windowIDs = readingIDs ? try events.get(.property(Code.id, of: windows)).listItems.map(\.text) : []
+        guard !readingIDs || windowIDs.count == names.count else { throw AppleEventError(code: AppleEventError.changedWhileReading) }
         return try names.indices.compactMap { i in
             let ref = WindowRef.index(i + 1)
             let window = ref.specifier
@@ -406,7 +435,8 @@ enum BrowserTabs {
                 guard titles.count == urls.count, urls.count == ids.count else { return nil }
                 let activeTab = ids.firstIndex { $0 == activeID }.map { $0 + 1 } ?? 0
                 return ListedWindow(ref: ref, name: names[i].text, activeTab: activeTab,
-                                    tabs: zip(titles, urls).map { (title: $0.text, url: $1.text) }, tabIDs: ids)
+                                    tabs: zip(titles, urls).map { (title: $0.text, url: $1.text) }, tabIDs: ids,
+                                    id: readingIDs ? windowIDs[i] : nil)
             }
         }
     }
@@ -475,13 +505,14 @@ private struct RunningBrowser {
 }
 
 extension BrowserTabs {
-    fileprivate enum Family { case chromium, safari, arc }
+    fileprivate enum Family { case chromium, safari, arc, dia }
 }
 
 /// How a browser's scripting dictionary spells what Lightswitch needs.
 private enum Dialect {
     case chromium
     case safari
+    /// Dia's too.
     case arc(ArcTerms)
 
     /// The tab class.
@@ -509,6 +540,8 @@ private struct ListedWindow {
     let tabs: [(title: String, url: String)]
     /// The tabs' own IDs, or none if the browser doesn't give them.
     var tabIDs: [String] = []
+    /// See `BrowserTab.windowID`.
+    var id: String?
 
     var activeTitle: String? {
         tabs.indices.contains(activeTab - 1) ? tabs[activeTab - 1].title : nil
@@ -566,7 +599,8 @@ private enum Code {
 }
 
 /// Arc's dictionary is its own, not Chromium's: its window has a read-only "active tab" and a tab is
-/// switched to with a "select" command. The codes are read from the dictionary in Arc's bundle.
+/// switched to with a "select" command. Dia, from the same company, has the same but calls that command "focus". The
+/// codes are read from the dictionary in the browser's bundle.
 private struct ArcTerms {
     let tab: OSType
     let title: OSType
@@ -577,7 +611,8 @@ private struct ArcTerms {
     /// The Standard Suite's close unless the dictionary says otherwise.
     let close: (eventClass: AEEventClass, eventID: AEEventID)
 
-    init?(app: URL?) {
+    /// `command` is what the dictionary calls switching to a tab.
+    init?(app: URL?, select command: String) {
         guard let app, let bundle = Bundle(url: app),
               let file = bundle.object(forInfoDictionaryKey: "OSAScriptingDefinition") as? String,
               let url = bundle.resourceURL?.appendingPathComponent(file),
@@ -592,7 +627,7 @@ private struct ArcTerms {
               let id = code("\(tab)/property[@name='id']/@code"), id.utf8.count == 4,
               let activeTab = code("//*[@name='window' or @extends='window']/property[@name='active tab']/@code"),
               activeTab.utf8.count == 4,
-              let select = code("//command[@name='select']/@code"), select.utf8.count == 8 else { return nil }
+              let select = code("//command[@name='\(command)']/@code"), select.utf8.count == 8 else { return nil }
         self.tab = fourCharCode(tabCode)
         self.title = fourCharCode(title)
         self.url = fourCharCode(url)

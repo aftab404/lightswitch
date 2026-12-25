@@ -352,7 +352,7 @@ final class WelcomeModel: ObservableObject {
 
     var browsersDetail: String {
         browsers.isEmpty
-            ? "Lightswitch can search the tabs of Chrome, Safari, Brave, Arc, Edge, Vivaldi and Chromium. None is running right now; "
+            ? "Lightswitch can search the tabs of Chrome, Safari, Brave, Arc, Dia, Edge, Vivaldi and Chromium. None is running right now; "
                 + "the first time you open Lightswitch with one running, macOS asks whether it may read its tabs."
             : "Search the tabs open in your browsers, too. macOS asks once for each browser."
     }

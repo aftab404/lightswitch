@@ -305,7 +305,7 @@ final class SwitcherModel: ObservableObject {
         return tabs(of: previous).flatMap { visited.find(in: $0) }
     }
 
-    /// Pairs the browsers' window rows with the windows their tabs are in, by title.
+    /// Pairs the browsers' window rows with the windows their tabs are in, by title, or by ID in Dia.
     private func matchTabWindows() {
         tabWindowRows = [:]
         for (pid, browserTabs) in tabs {
@@ -313,7 +313,7 @@ final class SwitcherModel: ObservableObject {
             var rows: [Int: WindowItem] = [:]
             for item in items where item.pid == pid && item.element != nil {
                 // The closest fit: "Inbox - Gmail - Google Chrome" is the "Inbox - Gmail" window, not the "Inbox" one.
-                let fits = unmatched.compactMap { window, tab in BrowserTabs.windowTitleFit(item.title, tab).map { (window, $0) } }
+                let fits = unmatched.compactMap { window, tab in BrowserTabs.windowFit(item, tab).map { (window, $0) } }
                 guard let best = fits.max(by: { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0 > $1.0 }) else { continue }
                 rows[best.0] = item
                 unmatched[best.0] = nil

@@ -195,6 +195,8 @@ struct WindowItem: Identifiable {
     var icon: NSImage?
     /// 0 for a row that stands for the app.
     var windowID: CGWindowID = 0
+    /// What the browser's scripting calls the window, if its Accessibility element says.
+    var browserWindowID: String?
     /// The window you were in before the one you're in now, which the switcher preselects.
     var isPrevious = false
     /// The window you're in.
@@ -523,7 +525,9 @@ enum WindowList {
             element: window,
             isMinimized: attribute(window, kAXMinimizedAttribute) as? Bool ?? false,
             isAppHidden: app.isHidden,
-            windowID: windowID
+            windowID: windowID,
+            browserWindowID: BrowserTabs.namesWindows(app.bundleID)
+                ? (attribute(window, kAXIdentifierAttribute) as? String).flatMap(BrowserTabs.windowID(inIdentifier:)) : nil
         )
     }
 
