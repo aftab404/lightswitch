@@ -20,7 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var permissionItem: NSMenuItem!
     private var updatesItem: NSMenuItem!
     /// Browsers whose tabs are still being read for this opening, and the window list if it's waiting for them.
-    private var tabReads: Set<pid_t> = []
+    private var tabReads: Set<pid_t> = [] {
+        didSet { model.unreadBrowsers = tabReads }
+    }
     private var heldWindows: [WindowItem]?
     /// Each browser's tab closes in this opening, by pid, so a slow window fetch for an earlier one can't put back a tab
     /// a later one closed.
@@ -42,6 +44,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         Demo.run(app: self)
         #else
         Accessibility.start(hasRunBefore: welcome.isCompleted)
+        // Not in demo recordings, which mustn't show yours.
+        model.pins = Pin.saved
+        model.onPinsChange = { Pin.save($0) }
         model.onPermissionNotice = { [weak self] notice in self?.act(on: notice) }
         registerHotKey()
         WindowList.startTrackingRecency()
@@ -148,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             // comes up with its windows already split into tabs instead of rearranging itself just after.
             self.heldWindows = items
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                guard let self, self.model.showCount == opening else { return }
+                guard let self, self.panel.isVisible, self.model.showCount == opening else { return }
                 self.showHeldWindows()
             }
         }

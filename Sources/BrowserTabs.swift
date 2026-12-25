@@ -20,6 +20,9 @@ struct BrowserTab {
     /// The page title, or the address of a page without one.
     let title: String
     let url: String
+    /// What the browser calls the tab for as long as it's open, wherever it's moved and whatever page it's on. Safari
+    /// doesn't say.
+    let tabID: String?
     /// The host without "www." (and with any port), for the row's second line.
     let domain: String
     /// "domain · Browser name".
@@ -56,12 +59,13 @@ struct BrowserTab {
         self.index = index
         isActive = index == window.activeTab
         self.url = url
+        let tabID = window.tabIDs.indices.contains(index - 1) ? window.tabIDs[index - 1] : ""
+        self.tabID = tabID.isEmpty ? nil : tabID
 
         let components = URLComponents(string: url)
         var host = components?.host ?? ""
         if host.hasPrefix("www.") { host.removeFirst(4) }
-        var domain = host
-        if let port = components?.port { domain += ":\(port)" }
+        let domain = Self.domain(of: components)
         self.domain = domain
         var address = url // about:blank, file:///…
         if !host.isEmpty {
@@ -82,13 +86,25 @@ struct BrowserTab {
         addressText = Fuzzy.Text(Array(address))
     }
 
+    /// `domain`, for any address.
+    static func domain(of url: String) -> String {
+        domain(of: URLComponents(string: url))
+    }
+
+    private static func domain(of components: URLComponents?) -> String {
+        var domain = components?.host ?? ""
+        if domain.hasPrefix("www.") { domain.removeFirst(4) }
+        if let port = components?.port { domain += ":\(port)" }
+        return domain
+    }
+
     #if DEMO
     /// Made-up tabs of one browser window for demo recordings, in the order the window has them. `active` is the
     /// current tab's position, from 1.
     static func samples(pid: pid_t, browserName: String, icon: NSImage?, windowOrder: Int,
-                        tabs: [(title: String, url: String)], active: Int) -> [BrowserTab] {
+                        tabs: [(title: String, url: String)], active: Int, ids: [String] = []) -> [BrowserTab] {
         let browser = RunningBrowser(pid: pid, name: browserName, icon: icon, bundleURL: nil, family: .safari)
-        let window = ListedWindow(ref: .index(windowOrder), name: tabs[active - 1].title, activeTab: active, tabs: tabs)
+        let window = ListedWindow(ref: .index(windowOrder), name: tabs[active - 1].title, activeTab: active, tabs: tabs, tabIDs: ids)
         return tabs.enumerated().map { offset, tab in
             BrowserTab(browser: browser, dialect: .safari, window: window, windowOrder: windowOrder,
                        index: offset + 1, title: tab.title, url: tab.url)
@@ -336,6 +352,8 @@ enum BrowserTabs {
         let active = try events.get(.property(Code.activeTabIndex, of: windows)).listItems
         let titles = try events.get(.property(Code.name, of: tabs)).listItems
         let urls = try events.get(.property(Code.chromiumURL, of: tabs)).listItems
+        // Only pins need these, so without them the tabs are still listed.
+        let tabIDs = (try? events.get(.property(Code.id, of: tabs)).listItems) ?? []
         // A window opened or closed between two of the events.
         guard [names.count, active.count, titles.count, urls.count].allSatisfy({ $0 == ids.count }) else {
             throw AppleEventError(code: AppleEventError.changedWhileReading)
@@ -344,8 +362,10 @@ enum BrowserTabs {
         return ids.indices.compactMap { i in
             let windowTitles = titles[i].listItems, windowURLs = urls[i].listItems
             guard windowTitles.count == windowURLs.count else { return nil }
+            let windowTabIDs = tabIDs.count == ids.count ? tabIDs[i].listItems.map(\.text) : []
             return ListedWindow(ref: WindowRef(id: ids[i]), name: names[i].text, activeTab: Int(active[i].int32Value),
-                                tabs: zip(windowTitles, windowURLs).map { (title: $0.text, url: $1.text) })
+                                tabs: zip(windowTitles, windowURLs).map { (title: $0.text, url: $1.text) },
+                                tabIDs: windowTabIDs.count == windowTitles.count ? windowTabIDs : [])
         }
     }
 
@@ -386,7 +406,7 @@ enum BrowserTabs {
                 guard titles.count == urls.count, urls.count == ids.count else { return nil }
                 let activeTab = ids.firstIndex { $0 == activeID }.map { $0 + 1 } ?? 0
                 return ListedWindow(ref: ref, name: names[i].text, activeTab: activeTab,
-                                    tabs: zip(titles, urls).map { (title: $0.text, url: $1.text) })
+                                    tabs: zip(titles, urls).map { (title: $0.text, url: $1.text) }, tabIDs: ids)
             }
         }
     }
@@ -487,6 +507,8 @@ private struct ListedWindow {
     /// The current tab's position, from 1, or 0 if unknown.
     let activeTab: Int
     let tabs: [(title: String, url: String)]
+    /// The tabs' own IDs, or none if the browser doesn't give them.
+    var tabIDs: [String] = []
 
     var activeTitle: String? {
         tabs.indices.contains(activeTab - 1) ? tabs[activeTab - 1].title : nil

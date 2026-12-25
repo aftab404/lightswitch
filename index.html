@@ -486,11 +486,11 @@
         </div>
         <div class="detail">
           <h4><svg viewBox="0 0 24 24"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg>Back and forth</h4>
-          <p>Where you were before is preselected, so ⌘Space then Return flips between your last two windows or browser tabs, even when one of them is on another desktop or in full screen.</p>
+          <p>Where you were before is preselected, so ⌘Space then Return flips between your last two windows or browser tabs, even when one of them is on another desktop or in full screen. For more than two, pin them with ⌘P: each keeps its number, so ⌘Space then ⌘2 always goes to the same one.</p>
         </div>
         <div class="detail">
           <h4><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg>Keyboard first</h4>
-          <p>Tab and Shift-Tab, arrow keys, ⌘J / ⌘K or ⌃N / ⌃P to move. ⌘W closes a window or tab and ⌘Q quits its app, right from the list. Esc clears the query, then closes.</p>
+          <p>Tab and Shift-Tab, arrow keys or ⌘J / ⌘K to move, ⌘1 to ⌘9 to jump to a row. ⌘W closes a window or tab and ⌘Q quits its app, right from the list. Esc clears the query, then closes.</p>
         </div>
         <div class="detail">
           <h4><svg viewBox="0 0 24 24"><path d="M4 7h10M4 12h16M4 17h7"/><circle cx="18" cy="7" r="2"/></svg>Multi-word search</h4>
@@ -516,9 +516,11 @@
       <dl class="keys">
         <div class="key-row"><dt><kbd>⌘</kbd><kbd>Space</kbd></dt><dd>Open or close Lightswitch</dd></div>
         <div class="key-row"><dt><kbd>a–z</kbd></dt><dd>Filter windows, tabs and apps as you type</dd></div>
-        <div class="key-row"><dt><kbd>⇥</kbd><span class="or">or</span><kbd>↓</kbd><span class="or">or</span><span class="combo"><kbd>⌘</kbd><kbd>J</kbd></span><span class="or">or</span><span class="combo"><kbd>⌃</kbd><kbd>N</kbd></span></dt><dd>Next result</dd></div>
-        <div class="key-row"><dt><kbd>⇧</kbd><kbd>⇥</kbd><span class="or">or</span><kbd>↑</kbd><span class="or">or</span><span class="combo"><kbd>⌘</kbd><kbd>K</kbd></span><span class="or">or</span><span class="combo"><kbd>⌃</kbd><kbd>P</kbd></span></dt><dd>Previous result</dd></div>
+        <div class="key-row"><dt><kbd>⇥</kbd><span class="or">or</span><kbd>↓</kbd><span class="or">or</span><span class="combo"><kbd>⌘</kbd><kbd>J</kbd></span></dt><dd>Next result</dd></div>
+        <div class="key-row"><dt><kbd>⇧</kbd><kbd>⇥</kbd><span class="or">or</span><kbd>↑</kbd><span class="or">or</span><span class="combo"><kbd>⌘</kbd><kbd>K</kbd></span></dt><dd>Previous result</dd></div>
         <div class="key-row"><dt><kbd>↩</kbd></dt><dd>Jump to the window or tab, or open the app</dd></div>
+        <div class="key-row"><dt><kbd>⌘</kbd><kbd>1</kbd><span class="or">to</span><span class="combo"><kbd>⌘</kbd><kbd>9</kbd></span></dt><dd>Jump to that row</dd></div>
+        <div class="key-row"><dt><span class="combo"><kbd>⌘</kbd><kbd>P</kbd></span></dt><dd>Pin or unpin the selected row</dd></div>
         <div class="key-row"><dt><kbd>⌘</kbd><kbd>W</kbd></dt><dd>Close the selected window or tab</dd></div>
         <div class="key-row"><dt><kbd>⌘</kbd><kbd>Q</kbd></dt><dd>Quit the selected app</dd></div>
         <div class="key-row"><dt><kbd>Esc</kbd></dt><dd>Clear the query, then close</dd></div>
@@ -587,6 +589,10 @@ cd lightswitch
         <details>
           <summary>Can it switch browser tabs?</summary>
           <p>Yes, in Chrome, Safari, Brave, Arc, Microsoft Edge, Vivaldi and Chromium. As soon as the panel opens, each browser window is listed as its tabs, current tab first. ⌘Space then Return flips back to the tab you came from, whether you switched tabs with Lightswitch or in the browser itself, and from a tab to the window you were in before it. A tab matches on its title or its address, so <code>jira</code> finds your Jira board even when its title doesn't say Jira, and <code>local3000</code> finds your dev server at localhost:3000. Return makes that tab current, brings its window to the front and switches to the browser. Lightswitch only reads browsers that are already running and never launches one. Firefox can't be supported: it gives other apps no access to its tabs.</p>
+        </details>
+        <details>
+          <summary>Can I pin the windows I keep switching between?</summary>
+          <p>Yes, up to nine. Select a window, tab or app and press ⌘P: it moves to the top of the list and keeps its number, so with your terminal pinned second you can hold ⌘, press Space, then 2, without looking. ⌘P on a pinned row unpins it. If a pinned window or tab is gone, its number goes to the app instead, and opens it if it isn't running. Searches still find pinned rows, after others that match as well. Pins stay until you unpin them or close them with ⌘W, and are only saved on your Mac.</p>
         </details>
         <details>
           <summary>Can I close windows and tabs from it?</summary>

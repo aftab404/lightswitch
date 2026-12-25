@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 enum Layout {
@@ -37,6 +38,7 @@ final class SwitcherModel: ObservableObject {
         let badge: String?
         var titleHits: Set<Int> = []
         var subtitleHits: Set<Int> = []
+        var isPinned = false
 
         init(_ item: WindowItem) {
             target = .window(item)
@@ -57,9 +59,9 @@ final class SwitcherModel: ObservableObject {
             self.badge = badge
         }
 
-        init(_ app: InstalledApp) {
+        init(_ app: InstalledApp, id: String? = nil) {
             target = .app(app)
-            id = app.path
+            self.id = id ?? app.path
             title = app.name
             subtitle = app.folder
             icon = InstalledApps.icon(for: app)
@@ -68,14 +70,14 @@ final class SwitcherModel: ObservableObject {
 
         /// What VoiceOver calls the row.
         var spokenLabel: String {
-            switch target {
-            case .window(let item):
-                // Without a title of its own the window goes by its app's name already.
-                ([title] + (item.title.isEmpty ? [] : [item.appName]) + [badge].compactMap { $0 }).joined(separator: ", ")
-            case .tab(let tab): ([title, tab.browserName] + [badge].compactMap { $0 }).joined(separator: ", ")
+            let parts: [String?] = switch target {
+            // Without a title of its own the window goes by its app's name already.
+            case .window(let item): [title, item.title.isEmpty ? nil : item.appName, badge]
+            case .tab(let tab): [title, tab.browserName, badge]
             // "Calculator, Open" would sound like it's open already.
-            case .app: "Open \(title)"
+            case .app: ["Open \(title)"]
             }
+            return (parts + [isPinned ? "pinned" : nil]).compactMap { $0 }.joined(separator: ", ")
         }
 
         /// The running app the row belongs to: a tab's is its browser. nil for an app that isn't running.
@@ -100,6 +102,7 @@ final class SwitcherModel: ObservableObject {
         didSet {
             guard query != oldValue else { return }
             selectionMovedByUser = true
+            pendingPick = nil
             refilter()
         }
     }
@@ -122,8 +125,10 @@ final class SwitcherModel: ObservableObject {
             if !quit.isEmpty { items.removeAll { quit.contains($0.pid) } }
             keepingSelection {
                 matchTabWindows()
+                placePins()
                 refilter()
             }
+            pickIfReady()
         }
     }
     /// Installed apps to offer when the query matches them.
@@ -135,7 +140,10 @@ final class SwitcherModel: ObservableObject {
     private var tabs: [pid_t: [BrowserTab]] = [:]
     /// The row each of those browsers' windows had in `items`, by pid and `BrowserTab.windowOrder`. A window on
     /// another Space can have none.
-    private var tabWindowRows: [pid_t: [Int: WindowItem]] = [:]
+    private var tabWindowRows: [pid_t: [Int: WindowItem]] = [:] {
+        didSet { tabWindowIDs = Set(tabWindowRows.values.flatMap { $0.values.map(\.id) }) }
+    }
+    private var tabWindowIDs: Set<String> = []
 
     var onConfirm: (WindowItem) -> Void = { _ in }
     /// The tab, and its window's row if the window could be told apart from the browser's others by title.
@@ -144,6 +152,30 @@ final class SwitcherModel: ObservableObject {
     var onCloseWindow: (WindowItem) -> Void = { _ in }
     var onCloseTab: (BrowserTab) -> Void = { _ in }
     var onQuit: (pid_t) -> Void = { _ in }
+    /// Whether every row that has one shows its number, which they do while ⌘ is held. Pinned rows always do.
+    @Published private(set) var showsNumbers = false
+    private var showingNumbers: DispatchWorkItem?
+
+    /// ⌘ went down or up. The numbers wait a moment, so they don't flash up when ⌘ is still down from the shortcut that
+    /// opened the panel, or is there for another one.
+    func commandKey(isDown: Bool) {
+        showingNumbers?.cancel()
+        showingNumbers = nil
+        guard isDown else {
+            if showsNumbers { showsNumbers = false }
+            return
+        }
+        guard !showsNumbers else { return }
+        let work = DispatchWorkItem { [weak self] in self?.showsNumbers = true }
+        showingNumbers = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    /// The number a row shows: the one that goes to it with ⌘. While searching, pinned rows are in other places.
+    func number(ofRow index: Int) -> Int? {
+        index < Pin.limit && (showsNumbers || results[index].isPinned && query.isEmpty) ? index + 1 : nil
+    }
+
     /// The button beside the notice was clicked.
     var onPermissionNotice: (Permission.Notice) -> Void = { _ in }
     var onCancel: () -> Void = {}
@@ -156,8 +188,8 @@ final class SwitcherModel: ObservableObject {
     /// The app that was frontmost when the panel opened. Its top window is the one the user is already in.
     private var currentAppPID: pid_t?
     /// Rows whose window or tab is being closed, so pressing ⌘W on one again doesn't close another tab at the same
-    /// address.
-    private var closing: Set<String> = []
+    /// address. With each, its pin if it's pinned, which goes once it has closed.
+    private var closing: [String: UUID?] = [:]
     /// Whether the user has typed or moved the selection since the panel opened. Until then it follows where they were
     /// before, which can be a tab that's only listed once its browser's tabs arrive.
     private var selectionMovedByUser = false
@@ -189,11 +221,13 @@ final class SwitcherModel: ObservableObject {
 
     func prepareForShow(currentApp: pid_t?) {
         currentAppPID = currentApp
+        pendingPick = nil
+        appPaths = [:]
         permissionNotice = Accessibility.notice
         query = ""
         tabs = [:]
         tabWindowRows = [:]
-        closing = []
+        closing = [:]
         items = []
         selectionMovedByUser = false
         quit = []
@@ -206,6 +240,7 @@ final class SwitcherModel: ObservableObject {
         keepingSelection {
             tabs[pid] = browserTabs
             matchTabWindows()
+            placePins()
             refilter()
         }
     }
@@ -293,6 +328,7 @@ final class SwitcherModel: ObservableObject {
     func move(_ delta: Int) {
         guard !results.isEmpty else { return }
         selectionMovedByUser = true
+        pendingPick = nil
         announced = nil // two windows can have the same title
         selection = (selection + delta + results.count) % results.count
     }
@@ -310,6 +346,192 @@ final class SwitcherModel: ObservableObject {
         tabWindowRows[tab.pid]?[tab.windowOrder]
     }
 
+    /// Whether tabs stand in for the row: a browser window's that they're in, or an app's once there are any. Others,
+    /// like Safari's Settings window, stay.
+    private func isListedAsTabs(_ item: WindowItem) -> Bool {
+        tabWindowIDs.contains(item.id) || item.element == nil && tabs[item.pid]?.isEmpty == false
+    }
+
+    // MARK: Pins
+
+    /// What's pinned, in the order of its rows, which are the list's first and so have the numbers from ⌘1 up.
+    var pins: [Pin] = [] {
+        didSet { if pins != oldValue { onPinsChange(pins) } }
+    }
+    var onPinsChange: ([Pin]) -> Void = { _ in }
+    /// Where a running app's bundle is, as `InstalledApp.path` has it.
+    var appPath: (pid_t) -> String? = {
+        NSRunningApplication(processIdentifier: $0)?.bundleURL?.resolvingSymlinksInPath().path
+    }
+    /// The row each pin has now, in the same order.
+    private var pinnedRows: [Result] = []
+    /// The pins whose rows are the window or tab that was pinned, rather than what stands in for it.
+    private var foundPins: Set<UUID> = []
+    private var appPaths: [pid_t: String] = [:]
+    /// Browsers whose tabs are still being read. A tab pinned in one can't be found yet.
+    var unreadBrowsers: Set<pid_t> = [] {
+        didSet { pickIfReady() }
+    }
+    /// The number pressed with ⌘ before its row was there. The panel opens with ⌘ down already, so that's easily done.
+    private var pendingPick: Int?
+    /// Changes when a row is pinned or unpinned.
+    @Published private(set) var pinChanges = 0
+
+    /// ⌘P: pins the selected row to the top of the list, below the ones pinned before, or unpins it.
+    func togglePin() {
+        guard results.indices.contains(selection), !items.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        let row = results[selection]
+        let position = selection
+        let isPinned = pinnedRows.firstIndex { $0.id == row.id }
+        if let isPinned {
+            pins.remove(at: isPinned)
+        } else if pins.count < Pin.limit, let pin = pin(for: row) {
+            pins.append(pin)
+        } else {
+            NSSound.beep()
+            return
+        }
+        selectionMovedByUser = true
+        pendingPick = nil
+        pinChanges += 1
+        placePins()
+        refilter()
+        // The selection goes along with the row. Not when it's unpinned from the top, though: the next pin has its place
+        // then, so pressing ⌘P again unpins that one.
+        let place = isPinned != nil && query.isEmpty ? position : self.row(of: row)
+        selection = min(place ?? position, max(results.count - 1, 0))
+    }
+
+    /// ⌘1 to ⌘9: goes to the row with that number, once it's there.
+    func pick(_ number: Int) {
+        pendingPick = number
+        pickIfReady()
+    }
+
+    private func pickIfReady() {
+        guard let number = pendingPick, !items.isEmpty else { return }
+        let index = number - 1
+        // Until its browser's tabs are read, a pinned tab's row is one of the browser's windows.
+        if query.isEmpty, pins.indices.contains(index), pins[index].url != nil, !foundPins.contains(pins[index].id),
+           unreadBrowsers.contains(where: { path(of: $0) == pins[index].app }) { return }
+        pendingPick = nil
+        guard results.indices.contains(index) else {
+            NSSound.beep()
+            return
+        }
+        selection = index
+        confirm()
+    }
+
+    private func path(of pid: pid_t) -> String? {
+        if let path = appPaths[pid] { return path }
+        appPaths[pid] = appPath(pid)
+        return appPaths[pid]
+    }
+
+    private func pin(for row: Result) -> Pin? {
+        switch row.target {
+        case .window(let item):
+            guard let path = path(of: item.pid) else { return nil }
+            // An app's own row has no window.
+            guard item.windowID != 0 else { return Pin(app: path, appName: item.appName) }
+            return Pin(app: path, appName: item.appName, pid: item.pid, windowID: item.windowID, windowTitle: item.title)
+        case .tab(let tab):
+            return path(of: tab.pid).map { Pin(app: $0, appName: tab.browserName, pid: tab.pid, tabID: tab.tabID, url: tab.url) }
+        case .app(let app):
+            return Pin(app: app.path, appName: app.name)
+        }
+    }
+
+    /// Finds each pin's row: its window or tab, or else what comes closest, down to opening its app. Every pin has one,
+    /// or the ones after it would change numbers. That goes for an app that isn't there too: it may just be updating.
+    private func placePins() {
+        pinnedRows = []
+        foundPins = []
+        guard !pins.isEmpty, !items.isEmpty else { return }
+
+        var pins = pins
+        let running = Dictionary(grouping: Set(items.map(\.pid)).union(tabs.keys)) { path(of: $0) ?? "" }
+        var rows = [Result?](repeating: nil, count: pins.count)
+        var taken: Set<String> = []
+        /// Gives the pins without a row yet the one `find` has for them, if no other pin has that already.
+        func place(_ find: (inout Pin, _ windows: [WindowItem], _ tabs: [BrowserTab]) -> Result?) {
+            for index in pins.indices where rows[index] == nil {
+                let pids = running[pins[index].app] ?? []
+                let row = find(&pins[index], items.filter { pids.contains($0.pid) }, pids.flatMap { tabs[$0] ?? [] })
+                guard let row, taken.insert(row.id).inserted else { continue }
+                rows[index] = row
+            }
+        }
+        func isFree(_ row: Result) -> Bool { !taken.contains(row.id) }
+        /// Notes what `pin` is now, which is what finds it next time.
+        func found(_ pin: inout Pin, _ item: WindowItem) -> Result? {
+            guard let row = row(for: item), isFree(row) else { return nil }
+            (pin.pid, pin.windowID, pin.windowTitle) = (item.pid, item.windowID, item.title)
+            foundPins.insert(pin.id)
+            return row
+        }
+        func found(_ pin: inout Pin, _ tab: BrowserTab) -> Result? {
+            guard isFree(row(for: tab)) else { return nil }
+            (pin.pid, pin.tabID, pin.url) = (tab.pid, tab.tabID, tab.url)
+            foundPins.insert(pin.id)
+            return row(for: tab)
+        }
+
+        // The same window or tab, by ID, wherever it is and whatever it shows now.
+        place { pin, windows, tabs in
+            if pin.url != nil {
+                guard let id = pin.tabID, let tab = tabs.first(where: { $0.pid == pin.pid && $0.tabID == id }) else { return nil }
+                return found(&pin, tab)
+            }
+            guard let id = pin.windowID, let item = windows.first(where: { $0.pid == pin.pid && $0.windowID == id }) else { return nil }
+            return found(&pin, item)
+        }
+        // What it was before its app restarted.
+        place { pin, windows, tabs in
+            if let url = pin.url {
+                return tabs.first { $0.url == url && isFree(row(for: $0)) }.flatMap { found(&pin, $0) }
+            }
+            guard let title = pin.windowTitle, !title.isEmpty else { return nil }
+            return windows.first { $0.windowID != 0 && $0.title == title && row(for: $0).map(isFree) == true }.flatMap { found(&pin, $0) }
+        }
+        // A tab on the same site, which may be the one, on another page.
+        place { pin, _, tabs in
+            guard let domain = pin.url.map(BrowserTab.domain(of:)), !domain.isEmpty else { return nil }
+            return tabs.filter { $0.domain == domain && isFree(row(for: $0)) }
+                .max { pin.sharedAddress(with: $0.url) < pin.sharedAddress(with: $1.url) }.map(row(for:))
+        }
+        // The app: the window of it you'd come to, or if other pins have all of those, what clicking it in the Dock does.
+        place { _, windows, tabs in
+            (windows.compactMap(row(for:)) + tabs.filter(\.isActive).map(row(for:))).first(where: isFree)
+        }
+        for index in pins.indices where rows[index] == nil {
+            let pin = pins[index]
+            let app = InstalledApp(url: URL(fileURLWithPath: pin.app), path: pin.app, name: pin.appName, searchText: [])
+            let isFirst = taken.insert(app.path).inserted
+            rows[index] = Result(app, id: isFirst ? nil : "\(app.path) \(pin.id)")
+        }
+        pinnedRows = rows.compactMap { row in
+            var row = row
+            row?.isPinned = true
+            return row
+        }
+        self.pins = pins
+    }
+
+    /// The row a window has: its own, or if it's listed as its tabs, its current one's.
+    private func row(for item: WindowItem) -> Result? {
+        guard isListedAsTabs(item) else { return Result(item) }
+        return tabs(of: item)?.first(where: \.isActive).map(row(for:))
+    }
+
+    private func row(for tab: BrowserTab) -> Result {
+        Result(tab, badge: window(of: tab)?.badge)
+    }
+
     // MARK: Closing and quitting
 
     /// ⌘W: closes the selected window or tab. An app's row has no window to close.
@@ -319,14 +541,16 @@ final class SwitcherModel: ObservableObject {
             return
         }
         let result = results[selection]
-        guard closing.insert(result.id).inserted else { return }
+        guard closing[result.id] == nil else { return }
+        let pin = pinnedRows.firstIndex { $0.id == result.id }.map { pins[$0].id }
+        closing.updateValue(pin, forKey: result.id)
         switch result.target {
         case .window(let item) where item.element != nil:
             onCloseWindow(item)
         case .tab(let tab):
             onCloseTab(tab)
         default:
-            closing.remove(result.id)
+            closeEnded(result.id)
             NSSound.beep()
         }
     }
@@ -342,11 +566,16 @@ final class SwitcherModel: ObservableObject {
 
     /// A close that didn't close anything is over.
     func closeEnded(_ id: String) {
-        closing.remove(id)
+        closing[id] = nil
+    }
+
+    /// Unpins what was closed too. Otherwise another window of its app would take its place, for the next ⌘W to close.
+    private func closed(_ id: String) {
+        if let pin = closing.removeValue(forKey: id) { pins.removeAll { $0.id == pin } }
     }
 
     func windowClosed(_ item: WindowItem) {
-        closing.remove(item.id)
+        closed(item.id)
         removingRows(where: { $0.id == item.id }) {
             items.removeAll { $0.id == item.id }
         }
@@ -355,7 +584,7 @@ final class SwitcherModel: ObservableObject {
     /// Puts in the browser's tabs and the windows as they are after closing `tab`, which can take its window with it
     /// or change that window's title.
     func tabClosed(_ tab: BrowserTab, leaving browserTabs: [BrowserTab], windows: [WindowItem]) {
-        closing.remove(tab.id)
+        closed(tab.id)
         removingRows(where: { $0.id == tab.id }) {
             tabs[tab.pid] = browserTabs
             items = windows
@@ -365,7 +594,8 @@ final class SwitcherModel: ObservableObject {
     func appQuit(_ pid: pid_t) {
         quit.insert(pid)
         guard tabs[pid] != nil || items.contains(where: { $0.pid == pid }) else { return }
-        removingRows(where: { $0.pid == pid }) {
+        // A pinned row stays, to open the app again.
+        removingRows(where: { $0.pid == pid && !($0.isPinned && query.isEmpty) }) {
             tabs[pid] = nil
             items.removeAll { $0.pid == pid }
         }
@@ -383,6 +613,8 @@ final class SwitcherModel: ObservableObject {
         if isRemoved(row) { announced = nil }
         if !isRemoved(row), let index = results.firstIndex(where: { $0.id == row.id && $0.title == row.title }) {
             selection = index
+        } else if row.isPinned, query.isEmpty, !isRemoved(row) {
+            selection = selected
         } else {
             selection = max(0, min(selected - before[..<selected].filter(isRemoved).count, results.count - 1))
         }
@@ -412,9 +644,13 @@ final class SwitcherModel: ObservableObject {
     /// Keyboard commands from the search field. Returns true when handled.
     func handle(_ command: Selector) -> Bool {
         switch command {
-        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.moveDown(_:)):
+        case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)):
+            // macOS has ⌃N and ⌃P do what the arrow keys do. ⌘J and ⌘K are for that here.
+            if NSApp.currentEvent?.type == .keyDown, NSApp.currentEvent?.modifierFlags.contains(.control) == true { return true }
+            move(command == #selector(NSResponder.moveDown(_:)) ? 1 : -1)
+        case #selector(NSResponder.insertTab(_:)):
             move(1)
-        case #selector(NSResponder.insertBacktab(_:)), #selector(NSResponder.moveUp(_:)):
+        case #selector(NSResponder.insertBacktab(_:)):
             move(-1)
         case #selector(NSResponder.insertNewline(_:)):
             confirm()
@@ -429,15 +665,7 @@ final class SwitcherModel: ObservableObject {
 
     private func refilter() {
         let terms = query.split(whereSeparator: \.isWhitespace).map { Array($0) }
-        // Window rows that tabs stand in for: the browser windows they're in, and app rows once there are any.
-        // Others, like Safari's Settings window, stay.
-        let tabWindowIDs = Set(tabWindowRows.values.flatMap { $0.values.map(\.id) })
-        func isListedAsTabs(_ item: WindowItem) -> Bool {
-            tabWindowIDs.contains(item.id) || item.element == nil && tabs[item.pid]?.isEmpty == false
-        }
-        func badge(of tab: BrowserTab) -> String? {
-            tabWindowRows[tab.pid]?[tab.windowOrder]?.badge
-        }
+        let pinnedIDs = Set(pinnedRows.map(\.id))
 
         if terms.isEmpty {
             firstAppIndex = nil
@@ -472,16 +700,19 @@ final class SwitcherModel: ObservableObject {
                     list(window: window, of: item.pid)
                 }
             }
-            results = rows
+            // Pinned rows go first instead of where they'd be.
+            results = pinnedRows + rows.filter { !pinnedIDs.contains($0.id) }
             // Where you were before this: a tab, or the window you were in before this one. Not knowing that yet (just
             // after launch), if the top window is the one you're already in, default to the one below it. It isn't
             // when, say, the desktop has focus or a floating window from another app sits on top.
             let previous = items.firstIndex(where: \.isPrevious) ?? (items.count > 1 && items[0].pid == currentAppPID ? 1 : 0)
-            selection = previousTabRow
+            let place = previousTabRow
                 ?? (itemRows.indices.contains(previous) ? min(itemRows[previous], max(rows.count - 1, 0)) : 0)
+            selection = rows.indices.contains(place) ? results.firstIndex { $0.id == rows[place].id } ?? 0 : 0
         } else {
             // Equal scores keep windows in stacking order. A browser's tabs go where its front window is,
-            // the ones their windows show first.
+            // the ones their windows show first. Pinned rows come after others that match as well: they have a number,
+            // so what's searched for is more likely something else.
             var found: [(score: Int, order: [Int], result: Result, isOtherTab: Bool)] = []
             for (index, item) in items.enumerated() {
                 if isListedAsTabs(item) { continue }
@@ -493,24 +724,30 @@ final class SwitcherModel: ObservableObject {
                 if item.element != nil { // an app row's title is the app name already
                     result.subtitleHits = Set(match.hits.filter { $0 > title.count }.map { $0 - title.count - 1 })
                 }
+                result.isPinned = pinnedIDs.contains(result.id)
                 found.append((match.score, [index], result, false))
             }
             for (pid, browserTabs) in tabs {
                 let place = items.firstIndex { $0.pid == pid } ?? items.count
                 for tab in browserTabs {
                     guard let match = Self.match(terms, in: tab) else { continue }
-                    var result = Result(tab, badge: badge(of: tab))
+                    var result = row(for: tab)
                     result.titleHits = match.titleHits
                     result.subtitleHits = match.subtitleHits
+                    result.isPinned = pinnedIDs.contains(result.id)
                     let order = [place, Int(pid), tab.isActive ? 0 : 1, tab.windowOrder, tab.index]
                     found.append((match.score, order, result, !tab.isActive))
                 }
             }
-            found.sort { $0.score != $1.score ? $0.score > $1.score : $0.order.lexicographicallyPrecedes($1.order) }
+            found.sort {
+                if $0.score != $1.score { return $0.score > $1.score }
+                if $0.result.isPinned != $1.result.isPinned { return $1.result.isPinned }
+                return $0.order.lexicographicallyPrecedes($1.order)
+            }
             var listed: [Result] = []
             var otherTabs = 0
             for entry in found {
-                if entry.isOtherTab {
+                if entry.isOtherTab, !entry.result.isPinned {
                     otherTabs += 1
                     if otherTabs > Self.maxOtherTabs { continue }
                 }
@@ -524,6 +761,8 @@ final class SwitcherModel: ObservableObject {
             }
             matchedApps.sort {
                 if $0.score != $1.score { return $0.score > $1.score }
+                let isPinned = (pinnedIDs.contains($0.app.path), pinnedIDs.contains($1.app.path))
+                if isPinned.0 != isPinned.1 { return isPinned.1 }
                 // "Notes" before "Notes Helper"; `apps` is in alphabetical order after that.
                 if $0.app.name.count != $1.app.name.count { return $0.app.name.count < $1.app.name.count }
                 return $0.index < $1.index
@@ -531,6 +770,7 @@ final class SwitcherModel: ObservableObject {
             let appResults = matchedApps.prefix(Self.maxApps).map { entry in
                 var result = Result(entry.app)
                 result.titleHits = entry.hits.filter { $0 < entry.app.name.count }
+                result.isPinned = pinnedIDs.contains(entry.app.path)
                 return result
             }
 
@@ -799,18 +1039,44 @@ final class SwitcherPanel: NSPanel {
     // Clicking anywhere else dismisses it, like Spotlight.
     override func resignKey() {
         super.resignKey()
+        model.commandKey(isDown: false)
         orderOut(nil)
     }
 
+    override func becomeKey() {
+        super.becomeKey()
+        model.commandKey(isDown: NSEvent.modifierFlags.contains(.command))
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .flagsChanged {
+            model.commandKey(isDown: event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command)
+        }
+        super.sendEvent(event)
+    }
+
+    /// The keys for 1 to 9, by where they are: on a French keyboard they type "&é"… without Shift.
+    private static let numberKeys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7,
+                                     kVK_ANSI_8, kVK_ANSI_9]
+
     // There's no main menu in an agent app, so wire up the usual text editing shortcuts here, ⌘J and ⌘K to move down and
-    // up as in Vim, and ⌘W and ⌘Q for the selected row. Taking ⌘Q here also means it can never quit Lightswitch itself.
+    // up as in Vim, ⌘1 to ⌘9 to go to a row, and ⌘P, ⌘W and ⌘Q for the selected one. Taking ⌘Q here also means it can
+    // never quit Lightswitch itself.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command, let key = event.charactersIgnoringModifiers {
-            if key == "w" || key == "q" {
-                // Holding the keys down doesn't go on to close or quit whatever's selected next.
+            if let index = Self.numberKeys.firstIndex(of: Int(event.keyCode)) {
+                if !event.isARepeat { model.pick(index + 1) }
+                return true
+            }
+            if key == "w" || key == "q" || key == "p" {
+                // Holding the keys down doesn't go on to close, quit or pin whatever's selected next.
                 if !event.isARepeat {
-                    if key == "w" { model.closeSelected() } else { model.quitSelected() }
+                    switch key {
+                    case "w": model.closeSelected()
+                    case "q": model.quitSelected()
+                    default: model.togglePin()
+                    }
                 }
                 return true
             }
@@ -966,7 +1232,7 @@ struct SwitcherView: View {
                                     if index == model.firstAppIndex {
                                         sectionTitle("Applications")
                                     }
-                                    ResultRow(result: result, isSelected: index == model.selection)
+                                    ResultRow(result: result, isSelected: index == model.selection, number: model.number(ofRow: index))
                                         .onTapGesture { choose(index) }
                                         .accessibilityAction { choose(index) }
                                 }
@@ -980,9 +1246,10 @@ struct SwitcherView: View {
                         guard model.results.indices.contains(selection) else { return }
                         proxy.scrollTo(model.results[selection].id)
                     }
-                    // A new list, scrolled to the top, on every show and for every search. The old one can stay scrolled
-                    // to where the selected row isn't: scrolling it is worked out from the rows it had before.
-                    .id("\(model.showCount) \(model.query)")
+                    // A new list, scrolled to the top, on every show, for every search and when pinning moves a row. The
+                    // old one can stay scrolled to where the selected row isn't: scrolling it is worked out from the rows
+                    // it had before.
+                    .id("\(model.showCount) \(model.pinChanges) \(model.query)")
                 }
             } else if !model.query.isEmpty {
                 separator
@@ -1041,6 +1308,7 @@ enum SelectedRowColors {
 struct ResultRow: View {
     let result: SwitcherModel.Result
     let isSelected: Bool
+    var number: Int?
     @Environment(\.colorSchemeContrast) private var contrast
 
     /// How strong the second line and the badge are. On the selected row's colour, anything less than full strength can
@@ -1070,6 +1338,16 @@ struct ResultRow: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(isSelected ? Color(nsColor: SelectedRowColors.badge) : .primary.opacity(0.08)))
+                    .opacity(detailOpacity(0.6))
+            }
+            if result.isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10))
+                    .opacity(detailOpacity(0.55))
+            }
+            if let number {
+                Text("⌘\(number)")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .opacity(detailOpacity(0.6))
             }
         }
