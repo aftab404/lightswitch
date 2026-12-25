@@ -802,8 +802,8 @@ final class SwitcherPanel: NSPanel {
         orderOut(nil)
     }
 
-    // There's no main menu in an agent app, so wire up the usual text editing shortcuts here, and ⌘W and ⌘Q for the
-    // selected row. Taking ⌘Q here also means it can never quit Lightswitch itself.
+    // There's no main menu in an agent app, so wire up the usual text editing shortcuts here, ⌘J and ⌘K to move down and
+    // up as in Vim, and ⌘W and ⌘Q for the selected row. Taking ⌘Q here also means it can never quit Lightswitch itself.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command, let key = event.charactersIgnoringModifiers {
@@ -812,6 +812,10 @@ final class SwitcherPanel: NSPanel {
                 if !event.isARepeat {
                     if key == "w" { model.closeSelected() } else { model.quitSelected() }
                 }
+                return true
+            }
+            if key == "j" || key == "k" {
+                model.move(key == "j" ? 1 : -1)
                 return true
             }
             let action: Selector? = switch key {
