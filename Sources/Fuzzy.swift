@@ -27,13 +27,29 @@ enum Fuzzy {
             normalized = characters.map(Fuzzy.normalized)
             bonus = characters.indices.map { Fuzzy.boundaryBonus(characters, $0) }
         }
+
+        private init(normalized: [Character], bonus: [Int]) {
+            self.normalized = normalized
+            self.bonus = bonus
+        }
+
+        /// Just the characters in `range`.
+        func part(_ range: Range<Int>) -> Text {
+            Text(normalized: Array(normalized[range]), bonus: Array(bonus[range]))
+        }
     }
 
     static func match(_ pattern: [Character], in text: [Character]) -> Match? {
         match(pattern, in: Text(text))
     }
 
-    static func match(_ pattern: [Character], in text: Text) -> Match? {
+    /// What `match` takes off for skipping the characters between two matched ones.
+    static func gapPenalty(from: Int, to: Int) -> Int {
+        to - from > 1 ? gapStart + gapExtend * (to - from - 2) : 0
+    }
+
+    /// With `startingAWord`, only matches whose first character starts a word count.
+    static func match(_ pattern: [Character], in text: Text, startingAWord: Bool = false) -> Match? {
         let n = text.normalized.count, m = pattern.count
         guard m > 0 else { return Match(score: 0, positions: []) }
         guard m <= n else { return nil }
@@ -50,7 +66,7 @@ enum Fuzzy {
         var score = [[Int]](repeating: [Int](repeating: none, count: n), count: m)
         var back = [[Int]](repeating: [Int](repeating: -1, count: n), count: m)
 
-        for j in 0..<n where lower[j] == pattern[0] {
+        for j in 0..<n where lower[j] == pattern[0] && (!startingAWord || bonus[j] > 0) {
             score[0][j] = matchScore + bonus[j] * firstCharMultiplier
         }
         if m > 1 {
@@ -176,7 +192,9 @@ enum Fuzzy {
         for j in 0..<n where lower[j] == pattern[0] && allowedStart(j) {
             if let match = best(0, at: j), match.score > found?.score ?? Int.min { found = match }
         }
-        return found.map { Match(score: $0.score, positions: $0.positions) }
+        // A run can start better than an unbroken match does (at the start of a word, not in the middle of one), so take
+        // off as much as that's worth.
+        return found.map { Match(score: $0.score - 10 * firstCharMultiplier, positions: $0.positions) }
     }
 
     /// The shortest term `typoMatch` tries. In shorter ones a single changed letter makes another word.

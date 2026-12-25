@@ -509,19 +509,19 @@ final class SwitcherModel: ObservableObject {
         let titleFirst = Fuzzy.Text(title + [" "] + app)
         var appFirstText: Fuzzy.Text?
         /// `term` read as the app's name and then the title's, in `titleFirst`'s positions.
-        func appFirst(_ term: [Character]) -> Fuzzy.Match? {
+        func appFirst(_ term: [Character], splitting: Bool = false) -> Fuzzy.Match? {
             guard term.count >= minimumAppFirstTerm else { return nil }
             let text = appFirstText ?? Fuzzy.Text(app + [" "] + title)
             appFirstText = text
-            guard let match = Fuzzy.match(term, in: text), readsAppThenTitle(match, of: text, before: app.count) else { return nil }
+            guard let match = appThenTitle(term, in: text, before: app.count, splitting: splitting) else { return nil }
             return Fuzzy.Match(score: match.score,
                                positions: match.positions.map { $0 < app.count ? title.count + 1 + $0 : $0 - app.count - 1 })
         }
         var score = 0
         var hits = Set<Int>()
         for term in terms {
-            let match = Fuzzy.match(term, in: titleFirst) ?? appFirst(term) ?? Fuzzy.typoMatch(term, in: titleFirst)
-                ?? leavingOutOne(term, appName: app, appFirst)
+            let match = Fuzzy.match(term, in: titleFirst) ?? appFirst(term, splitting: true) ?? Fuzzy.typoMatch(term, in: titleFirst)
+                ?? leavingOutOne(term, appName: app) { appFirst($0) }
             guard let match else { return nil }
             score += match.score
             hits.formUnion(match.positions)
@@ -547,6 +547,30 @@ final class SwitcherModel: ObservableObject {
             if let match = appFirst(shorter), match.score > best?.score ?? Int.min { best = match }
         }
         return best.map { Fuzzy.Match(score: Fuzzy.typoScoreBase + $0.score, positions: $0.positions) }
+    }
+
+    /// `term` read as an app's name and then a title, in `text` that's the name, `length` characters long, a space and
+    /// the title. The best match overall can start in the middle of a word of the title when another one doesn't
+    /// ("crwe" in "myweproject webpack"). With `splitting`, the term is then split between the two at every place, as
+    /// long as its part in the title is unbroken: scattered letters there would find about anything.
+    private static func appThenTitle(_ term: [Character], in text: Fuzzy.Text, before length: Int, splitting: Bool) -> Fuzzy.Match? {
+        guard let match = Fuzzy.match(term, in: text) else { return nil }
+        if readsAppThenTitle(match, of: text, before: length) { return match }
+        guard splitting, term.count <= Fuzzy.maximumTypoTerm else { return nil }
+        let name = text.part(0 ..< length)
+        var best: Fuzzy.Match?
+        for split in 1 ..< term.count {
+            // If this much of the term isn't in the name, no more of it is.
+            guard let inName = Fuzzy.match(Array(term[..<split]), in: name, startingAWord: true) else { break }
+            guard let inTitle = Fuzzy.substringMatch(Array(term[split...]), in: text, allowedStart: {
+                $0 > length && text.bonus[$0] > 0
+            }) else { continue }
+            let score = inName.score + inTitle.score - Fuzzy.gapPenalty(from: inName.positions.last!, to: inTitle.positions[0])
+            if score > best?.score ?? Int.min {
+                best = Fuzzy.Match(score: score, positions: inName.positions + inTitle.positions)
+            }
+        }
+        return best
     }
 
     /// Whether `match`, in `text` that's an app name of `length` characters, a space and a title, reads as the app's
@@ -582,8 +606,8 @@ final class SwitcherModel: ObservableObject {
             } else if let address {
                 score += address.score
                 subtitleHits.formUnion(address.positions.filter { $0 < domainLength })
-            } else if term.count >= Self.minimumAppFirstTerm, let browserFirst = Fuzzy.match(term, in: tab.browserFirstText),
-                      readsAppThenTitle(browserFirst, of: tab.browserFirstText, before: tab.browserName.count) {
+            } else if term.count >= Self.minimumAppFirstTerm,
+                      let browserFirst = appThenTitle(term, in: tab.browserFirstText, before: tab.browserName.count, splitting: true) {
                 // The browser named first, as in "chromejira".
                 let nameLength = tab.browserName.count
                 score += browserFirst.score
@@ -608,8 +632,8 @@ final class SwitcherModel: ObservableObject {
                 subtitleHits.formUnion(typo.positions.filter { $0 < domainLength })
             } else if let typo = Self.leavingOutOne(term, appName: Array(tab.browserName), { shorter in
                 let nameLength = tab.browserName.count
-                guard shorter.count >= Self.minimumAppFirstTerm, let match = Fuzzy.match(shorter, in: tab.browserFirstText),
-                      Self.readsAppThenTitle(match, of: tab.browserFirstText, before: nameLength) else { return nil }
+                guard shorter.count >= Self.minimumAppFirstTerm,
+                      let match = Self.appThenTitle(shorter, in: tab.browserFirstText, before: nameLength, splitting: false) else { return nil }
                 // In nameText's positions: the title, a space, then the browser name.
                 return Fuzzy.Match(score: match.score,
                                    positions: match.positions.map { $0 < nameLength ? titleLength + 1 + $0 : $0 - nameLength - 1 })
@@ -882,7 +906,8 @@ struct SwitcherView: View {
                     }
                     .scrollIndicators(.never)
                     .id(model.showCount) // start scrolled to the top on every show
-                    .onChange(of: model.selection) { _, selection in
+                    // Also when the list first comes up: where you were before can be further down than fits.
+                    .onChange(of: model.selection, initial: true) { _, selection in
                         guard model.results.indices.contains(selection) else { return }
                         proxy.scrollTo(model.results[selection].id)
                     }
