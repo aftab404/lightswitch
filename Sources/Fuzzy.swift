@@ -181,6 +181,9 @@ enum Fuzzy {
 
     /// The shortest term `typoMatch` tries. In shorter ones a single changed letter makes another word.
     static let minimumTypoTerm = 4
+    /// The longest term the typo fallbacks try. Nobody types a longer word with a typo in it, and a long paste would
+    /// otherwise cost a search per letter on every row.
+    static let maximumTypoTerm = 32
     /// Added to every `typoMatch` score, so a match with a typo ranks below every match without one.
     static let typoScoreBase = -1_000_000
 
@@ -190,7 +193,7 @@ enum Fuzzy {
     /// `allowedStart` can rule some out. Scores far below any match without typos, fewer typos higher.
     static func typoMatch(_ pattern: [Character], in text: Text, allowedStart: (Int) -> Bool = { _ in true }) -> Match? {
         let m = pattern.count
-        guard m >= minimumTypoTerm else { return nil }
+        guard m >= minimumTypoTerm, m <= maximumTypoTerm else { return nil }
         let limit = m >= 8 ? 2 : 1
         let pattern = pattern.map(normalized)
         let lower = text.normalized, n = lower.count

@@ -526,7 +526,7 @@ final class SwitcherModel: ObservableObject {
     /// of `appName`, and scored as a typo.
     private static func leavingOutOne(_ term: [Character], appName: [Character],
                                       _ appFirst: ([Character]) -> Fuzzy.Match?) -> Fuzzy.Match? {
-        guard term.count > Fuzzy.minimumTypoTerm else { return nil }
+        guard term.count > Fuzzy.minimumTypoTerm, term.count <= Fuzzy.maximumTypoTerm else { return nil }
         let first = Fuzzy.normalized(term[0])
         guard appName.indices.contains(where: { index in
             Fuzzy.normalized(appName[index]) == first && (index == 0 || !appName[index - 1].isLetter)
