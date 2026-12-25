@@ -113,8 +113,8 @@ final class SwitcherModel: ObservableObject {
         didSet { announceSoon() }
     }
     @Published private(set) var showCount = 0
-    /// Without Accessibility access macOS hides window titles, so only app rows can be listed.
-    @Published private(set) var needsAccessibility = false
+    /// Without the permission macOS hides window titles, so only app rows can be listed, for some apps or all of them.
+    @Published private(set) var permissionNotice: Permission.Notice?
 
     var items: [WindowItem] = [] {
         didSet {
@@ -144,6 +144,8 @@ final class SwitcherModel: ObservableObject {
     var onCloseWindow: (WindowItem) -> Void = { _ in }
     var onCloseTab: (BrowserTab) -> Void = { _ in }
     var onQuit: (pid_t) -> Void = { _ in }
+    /// The button beside the notice was clicked.
+    var onPermissionNotice: (Permission.Notice) -> Void = { _ in }
     var onCancel: () -> Void = {}
     var onHeightChange: (CGFloat) -> Void = { _ in }
     /// Something for VoiceOver to say. Only called while it's on.
@@ -169,7 +171,7 @@ final class SwitcherModel: ObservableObject {
     // Must mirror SwitcherView's layout: each section below the search bar adds a 1pt separator.
     var height: CGFloat {
         var height = Layout.searchHeight
-        if needsAccessibility {
+        if permissionNotice != nil {
             height += 1 + Layout.rowHeight
         }
         let rows = min(results.count, Layout.maxVisibleRows)
@@ -187,7 +189,7 @@ final class SwitcherModel: ObservableObject {
 
     func prepareForShow(currentApp: pid_t?) {
         currentAppPID = currentApp
-        needsAccessibility = !Accessibility.isTrusted
+        permissionNotice = Accessibility.notice
         query = ""
         tabs = [:]
         tabWindowRows = [:]
@@ -283,9 +285,9 @@ final class SwitcherModel: ObservableObject {
         }
     }
 
-    func requestAccessibility() {
+    func act(on notice: Permission.Notice) {
         onCancel()
-        Accessibility.requestAgain()
+        onPermissionNotice(notice)
     }
 
     func move(_ delta: Int) {
@@ -930,7 +932,8 @@ struct SwitcherView: View {
             .padding(.horizontal, 20)
             .frame(height: Layout.searchHeight)
 
-            if model.needsAccessibility {
+            if let notice = model.permissionNotice {
+                let line = notice.line(for: .current)
                 separator
                 HStack(spacing: 12) {
                     Image(systemName: "lock.shield")
@@ -938,10 +941,10 @@ struct SwitcherView: View {
                         .foregroundStyle(.orange)
                         .frame(width: 30)
                         .accessibilityHidden(true)
-                    Text("Allow Accessibility access to see window titles")
+                    Text(line.text)
                         .font(.system(size: 13))
                     Spacer(minLength: 8)
-                    Button("Allow…") { model.requestAccessibility() }
+                    Button(line.button) { model.act(on: notice) }
                 }
                 .padding(.horizontal, Layout.listPadding + 10)
                 .frame(height: Layout.rowHeight)

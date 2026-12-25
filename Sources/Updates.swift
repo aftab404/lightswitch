@@ -145,7 +145,7 @@ enum Updates {
                 alert.informativeText = "You have \(current?.description ?? AppInfo.version). To update, quit Lightswitch, "
                     + "open the downloaded disk image and drag Lightswitch into Applications, replacing the old copy. "
                     + "macOS then asks you to confirm the new version with Open Anyway, and the welcome window helps you "
-                    + "allow Accessibility again."
+                    + "allow \(Permission.current.name) again."
                 if let notes = notesView(release.notes) { alert.accessoryView = notes }
                 alert.addButton(withTitle: "Download")
                 alert.addButton(withTitle: "View Release")

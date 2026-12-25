@@ -182,38 +182,6 @@ private enum OtherSpaces {
     }
 }
 
-enum Accessibility {
-    /// Nothing asks other apps anything over Accessibility until this is true: an app that turned down a request from
-    /// Lightswitch keeps refusing it after access is granted, until Lightswitch restarts.
-    static var isTrusted: Bool {
-        #if DEMO
-        return true // demo recordings use sample windows and never touch other apps
-        #else
-        return AXIsProcessTrusted()
-        #endif
-    }
-
-    /// Shows the system prompt if access hasn't been granted yet.
-    static func requestIfNeeded() {
-        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-    }
-
-    /// After an update, macOS keeps the old build's entry in the Accessibility list, still switched on but
-    /// no longer matching this build, and won't prompt again. Clearing our own entry makes it ask afresh.
-    static func requestAgain() {
-        let reset = Process()
-        reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        reset.arguments = ["reset", "Accessibility", Bundle.main.bundleIdentifier ?? "com.aftabkhan.lightswitch"]
-        do {
-            try reset.run()
-            reset.waitUntilExit()
-        } catch {
-            NSLog("Lightswitch: could not reset the Accessibility entry: \(error)")
-        }
-        requestIfNeeded()
-    }
-}
-
 struct WindowItem: Identifiable {
     let id: String
     let pid: pid_t
@@ -285,9 +253,11 @@ enum WindowList {
         pendingLookAround?.cancel()
         let work = DispatchWorkItem {
             pendingLookAround = nil
-            guard Accessibility.isTrusted else { return }
+            let access = Accessibility.access
+            guard access != .nothing else { return }
             let apps = NSWorkspace.shared.runningApplications.filter {
                 $0.activationPolicy == .regular && $0.processIdentifier != getpid() && !$0.isTerminated && !$0.isHidden
+                    && Accessibility.allows($0.bundleIdentifier, given: access)
             }.map { AppInfo(pid: $0.processIdentifier, name: $0.localizedName ?? "Unknown", isHidden: false, recency: 0) }
             lookingAround.async {
                 let windowServer = windowServerWindows(of: Set(apps.map(\.pid)))
@@ -310,6 +280,7 @@ enum WindowList {
         let isHidden: Bool
         /// 0 for the app used last.
         let recency: Int
+        var bundleID: String?
     }
 
     /// An app's windows that Accessibility could reach.
@@ -347,7 +318,8 @@ enum WindowList {
                 pid: app.processIdentifier,
                 name: app.localizedName ?? "Unknown",
                 isHidden: app.isHidden,
-                recency: recent.firstIndex(of: app.processIdentifier) ?? (recent.count + index)
+                recency: recent.firstIndex(of: app.processIdentifier) ?? (recent.count + index),
+                bundleID: app.bundleIdentifier
             )
         }
         let icons = Dictionary(running.map { ($0.processIdentifier, $0.icon) }, uniquingKeysWith: { a, _ in a })
@@ -356,14 +328,16 @@ enum WindowList {
         if let frontmost { watchWindows(of: frontmost) } // in case that failed when it was activated
         let readsTab = frontmost.map(BrowserTabs.isBrowser) ?? false
         let visited = history
-        let isTrusted = Accessibility.isTrusted
+        let access = Accessibility.access
+        let readable = frontmost.flatMap { Accessibility.allows($0.bundleIdentifier, given: access) ? $0 : nil }
 
         DispatchQueue.global(qos: .userInteractive).async {
             let windowServer = windowServerWindows(of: Set(apps.map(\.pid)))
             let visitOrder = visited.windowOrder
             var perApp = [AppWindows](repeating: AppWindows(), count: apps.count)
             let lock = NSLock()
-            DispatchQueue.concurrentPerform(iterations: isTrusted ? apps.count : 0) { i in
+            DispatchQueue.concurrentPerform(iterations: access == .nothing ? 0 : apps.count) { i in
+                guard Accessibility.allows(apps[i].bundleID, given: access) else { return }
                 let pid = apps[i].pid
                 // Windows elsewhere that Lightswitch hasn't come across yet get a short search; one that runs out
                 // of time carries on the next time.
@@ -374,7 +348,7 @@ enum WindowList {
                 lock.unlock()
             }
             var items = arrange(perApp, of: apps, windowServer: windowServer)
-            let current = isTrusted ? frontmost.flatMap { windowYoureIn(of: $0.processIdentifier, readsTab: readsTab) } : nil
+            let current = readable.flatMap { windowYoureIn(of: $0.processIdentifier, readsTab: readsTab) }
             visited.markPrevious(in: &items, current: current?.windowID) { unlistedRow(for: $0, apps: apps) }
 
             DispatchQueue.main.async {
@@ -558,7 +532,7 @@ enum WindowList {
     static func frontWindow(of pid: pid_t) -> WindowItem {
         let app = NSRunningApplication(processIdentifier: pid)
         let info = AppInfo(pid: pid, name: app?.localizedName ?? "Unknown", isHidden: app?.isHidden ?? false, recency: 0)
-        return (Accessibility.isTrusted ? windows(of: info).listed.first : nil)
+        return (Accessibility.allows(app?.bundleIdentifier) ? windows(of: info).listed.first : nil)
             ?? WindowItem(id: "app-\(pid)", pid: pid, appName: info.name, title: "",
                           element: nil, isMinimized: false, isAppHidden: info.isHidden)
     }
@@ -585,7 +559,7 @@ enum WindowList {
         // Services, the same route as clicking the app in the Dock. An app's own row always goes that way too:
         // Launch Services sends a running app a reopen event, so one without windows, such as Chrome after its
         // last tab closed, opens a new window as it would from the Dock, instead of just becoming active.
-        let madeFrontmost = Accessibility.isTrusted && AXUIElementSetAttributeValue(
+        let madeFrontmost = Accessibility.allows(app?.bundleIdentifier) && AXUIElementSetAttributeValue(
             AXUIElementCreateApplication(item.pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue
         ) == .success
         if !madeFrontmost || item.element == nil, let url = app?.bundleURL {
@@ -716,7 +690,7 @@ extension WindowList {
     /// Lightswitch switched to `tab` in `window`, or read that it's the tab you're on there. Unlike Accessibility, it
     /// knows the tab's address, which finds the tab again after its page changes its title.
     static func visited(_ tab: VisitedTab, in window: WindowItem) {
-        guard Accessibility.isTrusted, let element = window.element, window.windowID != 0 else { return }
+        guard let element = window.element, window.windowID != 0, Accessibility.access != .nothing else { return }
         remember(VisitHistory.Visit(pid: window.pid, windowID: window.windowID, element: element, tab: tab))
     }
 
@@ -728,7 +702,8 @@ extension WindowList {
     /// Hears when the app's focused or main window changes, so switching between its windows counts too.
     private static func watchWindows(of app: NSRunningApplication) {
         let pid = app.processIdentifier
-        guard observers[pid] == nil, pid != getpid(), app.activationPolicy == .regular, Accessibility.isTrusted else { return }
+        guard observers[pid] == nil, pid != getpid(), app.activationPolicy == .regular,
+              Accessibility.allows(app.bundleIdentifier) else { return }
         var observer: AXObserver?
         guard AXObserverCreate(pid, { _, element, notification, _ in WindowList.windowChanged(element, notification) },
                                &observer) == .success,
@@ -786,7 +761,8 @@ extension WindowList {
         }
         let work = DispatchWorkItem {
             pendingVisit = nil
-            guard Accessibility.isTrusted, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid(),
+            guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid(),
+                  Accessibility.allows(app.bundleIdentifier),
                   let visit = windowYoureIn(of: app.processIdentifier, readsTab: BrowserTabs.isBrowser(app)) else { return }
             remember(visit)
         }

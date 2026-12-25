@@ -544,7 +544,7 @@
         <div class="step-card">
           <span class="step-num">3</span>
           <h3>Follow the welcome window</h3>
-          <p>Lightswitch opens a short setup window that ticks off each step as you go. Click <span class="path">Allow Access…</span> and switch on Lightswitch in <span class="path">System Settings → Privacy &amp; Security → Accessibility</span>: macOS only shares window titles through Accessibility. Optionally, click <span class="path">Allow…</span> next to each running browser to search its tabs. Reopen the window any time with <span class="path">Setup…</span> in the menu bar.</p>
+          <p>Lightswitch opens a short setup window that ticks off each step as you go. Click <span class="path">Allow Access…</span> and switch on Lightswitch in <span class="path">System Settings → Privacy &amp; Security → Accessibility</span>, called <span class="path">Device Control and Data Access</span> on macOS 27.0 to 27.2. From macOS 27.3 it's <span class="path">System &amp; App Protection Override</span>, where you add Lightswitch yourself, and the window lists the steps. macOS only shares window titles through this permission. Optionally, click <span class="path">Allow…</span> next to each running browser to search its tabs. Reopen the window any time with <span class="path">Setup…</span> in the menu bar.</p>
         </div>
         <div class="step-card">
           <span class="step-num">4</span>
@@ -571,8 +571,12 @@ cd lightswitch
       </div>
       <div class="faq">
         <details>
-          <summary>Why does it need Accessibility access?</summary>
-          <p>It's the only way macOS lets an app read other apps' window titles and bring a specific window to the front. Lightswitch uses it for exactly that and nothing else.</p>
+          <summary>Why does it need Accessibility access, or System &amp; App Protection Override?</summary>
+          <p>They're the same permission. macOS calls it <span class="path">Accessibility</span> up to macOS 26, <span class="path">Device Control and Data Access</span> on macOS 27.0 to 27.2 and <span class="path">System &amp; App Protection Override</span> from macOS 27.3. It's the only way macOS lets an app read other apps' window titles and bring a specific window to the front. The warnings in macOS 27.3 list everything an app could do with it. Lightswitch uses it to read window titles and see which window you're in, and to bring forward or close the one you pick, and what it reads never leaves your Mac. The full source is on GitHub.</p>
+        </details>
+        <details>
+          <summary>Can I let it see only some apps?</summary>
+          <p>Yes, from macOS 27.3: choose <span class="path">Choose Apps</span> instead of <span class="path">Override System Protections</span> when you add Lightswitch. It then lists the windows of the apps you pick, and the others by name only. The panel reminds you with a line saying it can only see some apps, and a button that opens the setting.</p>
         </details>
         <details>
           <summary>Can it open apps, like Spotlight?</summary>
@@ -588,7 +592,7 @@ cd lightswitch
         </details>
         <details>
           <summary>Why does macOS ask to let Lightswitch control my browser?</summary>
-          <p>Browsers only share their tabs through Apple Events, the system behind AppleScript, and macOS asks once per browser before an app may send them: when you click <span class="path">Allow…</span> next to a browser in the welcome window, or the first time you open Lightswitch while a browser you haven't been asked about is running. Click <span class="path">Allow</span> to search that browser's tabs. If you'd rather not, click <span class="path">Don't Allow</span>: its windows are still listed as usual. You can change your mind in <span class="path">System Settings → Privacy &amp; Security → Automation → Lightswitch</span>. Lightswitch is ad-hoc signed, so, as with Accessibility, macOS ties your answer to that exact build and asks again after each update. If you build from source, a "Lightswitch Dev" code signing certificate makes the answer stick across rebuilds.</p>
+          <p>Browsers only share their tabs through Apple Events, the system behind AppleScript, and macOS asks once per browser before an app may send them: when you click <span class="path">Allow…</span> next to a browser in the welcome window, or the first time you open Lightswitch while a browser you haven't been asked about is running. Click <span class="path">Allow</span> to search that browser's tabs. If you'd rather not, click <span class="path">Don't Allow</span>: its windows are still listed as usual. You can change your mind in <span class="path">System Settings → Privacy &amp; Security → Automation → Lightswitch</span>. Lightswitch is ad-hoc signed, so, as with the permission to see your windows, macOS ties your answer to that exact build and asks again after each update. If you build from source, a "Lightswitch Dev" code signing certificate makes the answer stick across rebuilds.</p>
         </details>
         <details>
           <summary>Can I keep Spotlight?</summary>
@@ -604,11 +608,11 @@ cd lightswitch
         </details>
         <details>
           <summary>How do I update?</summary>
-          <p>Choose <span class="path">Check for Updates…</span> from the menu bar icon. Lightswitch then asks GitHub for its latest release: the only time it goes online, and never on its own. If there's a newer version, <span class="path">Download</span> gets it. Quit Lightswitch, open the disk image and drag Lightswitch into Applications, replacing the old copy. As with the first install, confirm the new version with Open Anyway, then allow Accessibility again in the welcome window.</p>
+          <p>Choose <span class="path">Check for Updates…</span> from the menu bar icon. Lightswitch then asks GitHub for its latest release: the only time it goes online, and never on its own. If there's a newer version, <span class="path">Download</span> gets it. Quit Lightswitch, open the disk image and drag Lightswitch into Applications, replacing the old copy. As with the first install, confirm the new version with Open Anyway, then allow access again in the welcome window.</p>
         </details>
         <details>
-          <summary>Why do I have to approve Accessibility again after updating?</summary>
-          <p>macOS ties the permission to the exact build of the app, and each version is a new build. Lightswitch opens its welcome window when it starts without access: click <span class="path">Allow Access…</span> there (or <span class="path">Allow…</span> in the panel, or <span class="path">Grant Accessibility Access…</span> in the menu bar). It clears the stale entry so macOS asks again. If you build from source, a "Lightswitch Dev" code signing certificate in Keychain Access makes the permission stick across rebuilds.</p>
+          <summary>Why do I have to allow access again after updating?</summary>
+          <p>macOS ties the permission to the exact build of the app, and each version is a new build. Lightswitch opens its welcome window when it starts without access: click <span class="path">Allow Access…</span> there (or <span class="path">Allow…</span> in the panel, or the <span class="path">Grant…</span> item in the menu bar). It clears the old build's entry so macOS asks again. From macOS 27.3, it clears the entry and opens the setting, where you add Lightswitch as you did the first time. If you build from source, a "Lightswitch Dev" code signing certificate in Keychain Access makes the permission stick across rebuilds.</p>
         </details>
         <details>
           <summary>Something isn't working. How do I report it?</summary>

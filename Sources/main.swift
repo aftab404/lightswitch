@@ -17,7 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var showItem: NSMenuItem!
     private var shortcutItem: NSMenuItem!
     private var loginItem: NSMenuItem!
-    private var accessibilityItem: NSMenuItem!
+    private var permissionItem: NSMenuItem!
     private var updatesItem: NSMenuItem!
     /// Browsers whose tabs are still being read for this opening, and the window list if it's waiting for them.
     private var tabReads: Set<pid_t> = []
@@ -41,6 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // `./build.sh demo`: play a scripted session with sample windows for screen recordings.
         Demo.run(app: self)
         #else
+        Accessibility.start(hasRunBefore: welcome.isCompleted)
+        model.onPermissionNotice = { [weak self] notice in self?.act(on: notice) }
         registerHotKey()
         WindowList.startTrackingRecency()
         InstalledApps.onUpdate = { [weak self] in
@@ -84,8 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         syncLoginItem()
         setUpWelcome()
 
-        // One window for Accessibility, the shortcut and browser tabs, rather than a prompt and an alert of their own.
-        if welcome.isNeededAtLaunch { welcome.show() }
+        // One window for the permission, the shortcut and browser tabs, rather than a prompt and an alert of their own.
+        if welcome.isNeededAtLaunch || CommandLine.arguments.contains(WelcomeModel.relaunchArgument) { welcome.show() }
         checkShortcut()
         if CommandLine.arguments.contains("--show") { show() }
         #endif
@@ -365,9 +367,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         shortcutItem.isHidden = true
         menu.addItem(shortcutItem)
 
-        accessibilityItem = NSMenuItem(title: "Grant Accessibility Access…", action: #selector(requestAccessibility), keyEquivalent: "")
-        accessibilityItem.target = self
-        menu.addItem(accessibilityItem)
+        permissionItem = NSMenuItem(title: "", action: #selector(choosePermissionItem), keyEquivalent: "")
+        permissionItem.target = self
+        menu.addItem(permissionItem)
 
         let setupItem = NSMenuItem(title: "Setup…", action: #selector(showWelcome), keyEquivalent: "")
         setupItem.target = self
@@ -402,7 +404,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         showItem.keyEquivalent = shortcut.keyEquivalent
         showItem.keyEquivalentModifierMask = shortcut.modifierFlags
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        accessibilityItem.isHidden = Accessibility.isTrusted
+        let notice = Accessibility.notice
+        permissionItem.isHidden = notice == nil || notice == .partial // the panel and Setup say when it's partial
+        permissionItem.title = notice == .relaunch ? "Relaunch to Finish Changing Access" : Permission.current.menuTitle
         updatesItem.title = Updates.isChecking ? "Checking for Updates…" : "Check for Updates…"
     }
 
@@ -410,8 +414,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         menuItem !== updatesItem || !Updates.isChecking
     }
 
-    @objc private func requestAccessibility() {
-        Accessibility.requestAgain()
+    @objc private func choosePermissionItem() {
+        if let notice = Accessibility.notice { act(on: notice) }
+    }
+
+    private func act(on notice: Permission.Notice) {
+        switch notice {
+        case .needed:
+            // Where there are steps to follow, the welcome window has them.
+            if !Permission.current.steps.isEmpty { welcome.show() }
+            Accessibility.request()
+        case .partial:
+            Accessibility.openSettings()
+        case .relaunch:
+            Accessibility.relaunch(with: "--show")
+        }
     }
 
     @objc private func showAbout() {
@@ -472,6 +489,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         return path.hasPrefix("/Applications/") || path.hasPrefix(userApplications + "/")
     }
 }
+
+Accessibility.answerFreshCheck()
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared

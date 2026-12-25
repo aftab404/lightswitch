@@ -2,8 +2,8 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
-/// The setup window. It's shown on first launch, again whenever Lightswitch starts without Accessibility access
-/// (macOS asks afresh after every update of an app that isn't notarized), and from the menu. It takes the place of
+/// The setup window. It's shown on first launch, again whenever Lightswitch starts without permission to read
+/// windows (macOS asks afresh after every update of an app that isn't notarized), and from the menu. It takes the place of
 /// the separate prompts and alerts a new user used to get, and shows live which steps are done.
 @MainActor
 final class WelcomeWindow: NSObject, NSWindowDelegate {
@@ -16,10 +16,12 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
 
     var isVisible: Bool { window?.isVisible ?? false }
 
-    /// On first launch, and whenever Lightswitch starts without Accessibility access, which it can't list windows without.
-    var isNeededAtLaunch: Bool {
-        !UserDefaults.standard.bool(forKey: Self.completedKey) || !Accessibility.isTrusted
-    }
+    /// Whether the user has been through it, in this version or an earlier one.
+    var isCompleted: Bool { UserDefaults.standard.bool(forKey: Self.completedKey) }
+
+    /// On first launch, and whenever Lightswitch starts without the permission, which it can't list windows without. Not
+    /// if it's only for some apps, which can be what the user wants.
+    var isNeededAtLaunch: Bool { !isCompleted || Accessibility.access == .nothing }
 
     override init() {
         super.init()
@@ -29,8 +31,8 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
 
     func show() {
         if !isVisible {
-            let completed = UserDefaults.standard.bool(forKey: Self.completedKey)
-            model.prepareForShow(greeting: !completed ? .firstRun : Accessibility.isTrusted ? .setup : .welcomeBack)
+            model.prepareForShow(greeting: !isCompleted ? .firstRun : Accessibility.access == .nothing ? .welcomeBack : .setup)
+            model.maxHeight = (NSScreen.main ?? NSScreen.screens.first).map { $0.visibleFrame.height - 20 } ?? 700
             let frontmost = NSWorkspace.shared.frontmostApplication
             previousApp = frontmost == .current ? nil : frontmost
             if window == nil {
@@ -85,7 +87,9 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        model.checkBrowsers() // the user may have changed them in System Settings
+        // The user may have changed them in System Settings.
+        model.checkBrowsers()
+        Accessibility.checkForChange()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -126,9 +130,14 @@ final class WelcomeModel: ObservableObject {
     /// The usual choice for keeping Spotlight on ⌘Space.
     static let alternative = Shortcut(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey))
 
+    /// How tall the window may get, so its buttons stay on screen. The steps scroll if they don't fit.
+    @Published var maxHeight = CGFloat.infinity
     @Published private(set) var greeting = Greeting.firstRun
-    @Published private(set) var isTrusted = false
-    @Published private(set) var hasAskedForAccessibility = false
+    /// How much Lightswitch may read.
+    @Published private(set) var access = Permission.Access.nothing
+    /// Whether the user has changed that, but macOS won't say so until Lightswitch is relaunched.
+    @Published private(set) var needsRelaunch = false
+    @Published private(set) var hasAskedForAccess = false
     @Published private(set) var shortcut = Shortcut.standard
     /// Registered, and not one of macOS's own shortcuts, which would beat it.
     @Published private(set) var shortcutIsReady = false
@@ -151,20 +160,26 @@ final class WelcomeModel: ObservableObject {
     var loginItemState: () -> Bool? = { nil }
     var onSetOpensAtLogin: (Bool) -> Void = { _ in }
     var onDone: () -> Void = {}
-    /// When Accessibility or the shortcut becomes ready while Lightswitch isn't the active app.
+    /// When the permission or the shortcut becomes ready while Lightswitch isn't the active app.
     var onStepDoneElsewhere: () -> Void = {}
 
+    /// Has a relaunched Lightswitch open this window again.
+    static let relaunchArgument = "--setup"
+
+    private let permission = Permission.current
+    private var grantedAccess = Permission.Access.nothing
     /// Browsers with a permission check in flight.
     private var checking: Set<pid_t> = []
 
     /// The first of the steps Lightswitch can't do without that's still to do. Its button is the prominent one.
-    var nextStep: Int? { !isTrusted ? 1 : !shortcutIsReady ? 2 : nil }
+    var nextStep: Int? { access == .nothing || needsRelaunch ? 1 : !shortcutIsReady ? 2 : nil }
+    var hasAllAccess: Bool { access == .allApps && !needsRelaunch }
     var browsersAreDone: Bool { !browsers.isEmpty && browsers.allSatisfy { $0.access == .allowed } }
     var isAsking: Bool { browsers.contains { $0.access == .asking } }
 
     func prepareForShow(greeting: Greeting) {
         self.greeting = greeting
-        hasAskedForAccessibility = false
+        hasAskedForAccess = false
         hasOpenedSwitcher = false
         shortcutProblem = nil
         opensAtLogin = loginItemState()
@@ -174,8 +189,10 @@ final class WelcomeModel: ObservableObject {
 
     /// Reads what may have changed outside the window. Called every second while it's open.
     func refresh(announcing: Bool = true) {
-        let wasTrusted = isTrusted, wasReady = shortcutIsReady
-        isTrusted = Accessibility.isTrusted
+        let hadAccess = grantedAccess, wasReady = shortcutIsReady
+        needsRelaunch = Accessibility.notice == .relaunch
+        access = Accessibility.access
+        grantedAccess = Accessibility.grantedAccess
         shortcut = currentShortcut()
         isShortcutTaken = shortcut.isTakenBySystem
         shortcutOwner = isShortcutTaken ? shortcut.systemOwner : nil
@@ -183,7 +200,8 @@ final class WelcomeModel: ObservableObject {
         canUseAlternative = shortcut != Self.alternative && !Self.alternative.isTakenBySystem
         if shortcutIsReady { shortcutProblem = nil }
         updateBrowserList()
-        if announcing && ((isTrusted && !wasTrusted) || (shortcutIsReady && !wasReady)) {
+        // With access to some apps only, the user may still be choosing more.
+        if announcing && ((grantedAccess == .allApps && hadAccess != .allApps) || (shortcutIsReady && !wasReady)) {
             onStepDoneElsewhere()
         }
     }
@@ -194,9 +212,17 @@ final class WelcomeModel: ObservableObject {
 
     // MARK: Actions
 
-    func requestAccessibility() {
-        hasAskedForAccessibility = true
-        Accessibility.requestAgain()
+    func requestAccess() {
+        hasAskedForAccess = true
+        Accessibility.request()
+    }
+
+    func openPermissionSettings() {
+        Accessibility.openSettings()
+    }
+
+    func relaunch() {
+        Accessibility.relaunch(with: Self.relaunchArgument)
     }
 
     func useAlternative() {
@@ -279,16 +305,34 @@ final class WelcomeModel: ObservableObject {
     var subtitle: String {
         switch greeting {
         case .firstRun: "A few quick steps, then \(shortcut) takes you to any window, tab or app."
-        case .welcomeBack: "Lightswitch can't read window titles right now. macOS asks again after every update, so allow Accessibility access below."
+        case .welcomeBack: "Lightswitch can't read window titles right now. macOS asks again after every update, so allow \(permission.access) below."
         case .setup: "What Lightswitch may do, and the shortcut that opens it."
         }
     }
 
-    var accessibilityDetail: String {
-        isTrusted
-            ? "Allowed. Lightswitch can read window titles and bring the window you pick to the front."
-            : "macOS only lets apps read window titles and bring a window to the front through Accessibility. Lightswitch uses it for exactly that."
+    var permissionTitle: String { "Allow \(permission.access)" }
+
+    var permissionDetail: String {
+        if needsRelaunch { return "macOS has the change, but this copy of Lightswitch still gets the old answer. Relaunch it to finish." }
+        switch access {
+        case .allApps:
+            return "Allowed. Lightswitch can read window titles and bring the window you pick to the front."
+        case .someApps:
+            return "Lightswitch can only see the apps you chose. The others are listed by name, without their windows. In System "
+                + "Settings, choose more with ⓘ, or for all of them remove Lightswitch with − and add it again with Override "
+                + "System Protections."
+        case .nothing where permission == .protectionOverride:
+            return "macOS only lets apps read window titles and bring a window to the front through this permission. Its warnings "
+                + "list everything an app could do with it. Lightswitch uses it to read window titles and see which window "
+                + "you're in, and to bring forward or close the one you pick. What it reads never leaves your Mac."
+        case .nothing:
+            return "macOS only lets apps read window titles and bring a window to the front through \(permission.name). "
+                + "Lightswitch uses it for exactly that."
+        }
     }
+
+    /// What to do in System Settings, if that takes more than turning on a switch.
+    var permissionSteps: [String] { access == .nothing && !needsRelaunch ? permission.steps : [] }
 
     var shortcutDetail: String {
         if shortcutIsReady { return "Press it anywhere to open Lightswitch." }
@@ -326,24 +370,32 @@ struct WelcomeView: View {
                 .padding(.top, 30) // below the transparent title bar
                 .padding(.bottom, 20)
             Divider()
-            VStack(alignment: .leading, spacing: 0) {
-                accessibilityStep
-                Divider().padding(.leading, 38)
-                shortcutStep
-                Divider().padding(.leading, 38)
-                browsersStep
-                Divider().padding(.leading, 38)
-                tryStep
+            ViewThatFits(in: .vertical) {
+                steps
+                ScrollView { steps }
             }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 4)
             Divider()
             footer
                 .padding(.horizontal, 28)
                 .padding(.vertical, 16)
         }
         .frame(width: 560)
+        .frame(maxHeight: model.maxHeight)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var steps: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            permissionStep
+            Divider().padding(.leading, 38)
+            shortcutStep
+            Divider().padding(.leading, 38)
+            browsersStep
+            Divider().padding(.leading, 38)
+            tryStep
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 4)
     }
 
     private var header: some View {
@@ -363,22 +415,42 @@ struct WelcomeView: View {
         }
     }
 
-    private var accessibilityStep: some View {
-        Step(number: 1, title: "Allow Accessibility access", isDone: model.isTrusted) {
-            Detail(model.accessibilityDetail)
-            if !model.isTrusted {
+    private var permissionStep: some View {
+        Step(number: 1, title: model.permissionTitle, isDone: model.hasAllAccess) {
+            Detail(model.permissionDetail)
+            if model.needsRelaunch {
+                Button("Relaunch Lightswitch") { model.relaunch() }
+                    .prominent(true)
+                    .padding(.top, 2)
+            } else if model.access == .someApps {
+                Button("Open Settings…") { model.openPermissionSettings() }
+                    .controlSize(.small)
+                    .padding(.top, 2)
+            } else if model.access == .nothing {
                 HStack(spacing: 10) {
-                    Button("Allow Access…") { model.requestAccessibility() }
+                    Button("Allow Access…") { model.requestAccess() }
                         .prominent(model.nextStep == 1)
-                    if model.hasAskedForAccessibility {
-                        Text("Then switch on Lightswitch in System Settings.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                    if !model.permissionSteps.isEmpty {
+                        note("Then, in System Settings:")
+                    } else if model.hasAskedForAccess {
+                        note("Then switch on Lightswitch in System Settings.")
                     }
                 }
                 .padding(.top, 2)
+                ForEach(Array(model.permissionSteps.enumerated()), id: \.offset) { index, step in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\(index + 1).").detailStyle().monospacedDigit()
+                        Text(LocalizedStringKey(step)).detailStyle()
+                    }
+                }
             }
         }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
     }
 
     private var shortcutStep: some View {
