@@ -169,6 +169,14 @@ enum BrowserTabs {
     /// Called on the main thread after each read of a browser's tabs, with nil if they couldn't be read.
     static var onUpdate: @MainActor (_ pid: pid_t, _ tabs: [BrowserTab]?) -> Void = { _, _ in }
 
+    private static let offKey = "browserTabsTurnedOff"
+    /// Whether tabs are read, which the switch in the welcome window decides. While it's off browsers are listed by their
+    /// windows, and macOS has nothing to ask about them.
+    static var isOn: Bool {
+        get { !UserDefaults.standard.bool(forKey: offKey) }
+        set { UserDefaults.standard.set(!newValue, forKey: offKey) }
+    }
+
     private static let dia = "company.thebrowser.dia"
     private static let browsers: [String: Family] = [
         "com.google.Chrome": .chromium,
@@ -201,6 +209,7 @@ enum BrowserTabs {
     /// Returns the browsers being read, each of which will call `onUpdate`.
     @discardableResult
     static func refresh(askingPermission: Bool = true) -> Set<pid_t> {
+        guard isOn else { return [] }
         for browser in runningBrowsers() where reading.insert(browser.pid).inserted {
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = Result { try read(browser, askingPermission: askingPermission) }

@@ -148,6 +148,7 @@ final class WelcomeModel: ObservableObject {
     @Published private(set) var shortcutProblem: String?
     /// The supported browsers that are running.
     @Published private(set) var browsers: [BrowserRow] = []
+    @Published private(set) var searchesTabs = BrowserTabs.isOn
     @Published private(set) var hasOpenedSwitcher = false
     /// nil while Lightswitch isn't in an Applications folder, the only place it opens at login from.
     @Published private(set) var opensAtLogin: Bool?
@@ -174,7 +175,7 @@ final class WelcomeModel: ObservableObject {
     /// The first of the steps Lightswitch can't do without that's still to do. Its button is the prominent one.
     var nextStep: Int? { access == .nothing || needsRelaunch ? 1 : !shortcutIsReady ? 2 : nil }
     var hasAllAccess: Bool { access == .allApps && !needsRelaunch }
-    var browsersAreDone: Bool { !browsers.isEmpty && browsers.allSatisfy { $0.access == .allowed } }
+    var browsersAreDone: Bool { searchesTabs && !browsers.isEmpty && browsers.allSatisfy { $0.access == .allowed } }
     var isAsking: Bool { browsers.contains { $0.access == .asking } }
 
     func prepareForShow(greeting: Greeting) {
@@ -248,6 +249,12 @@ final class WelcomeModel: ObservableObject {
         BrowserTabs.permission(of: pid, ask: true) { [weak self] permission in
             self?.setAccess(Access(permission), of: pid)
         }
+    }
+
+    func setSearchesTabs(_ on: Bool) {
+        BrowserTabs.isOn = on
+        searchesTabs = on
+        if on { checkBrowsers() }
     }
 
     func setOpensAtLogin(_ on: Bool) {
@@ -351,7 +358,8 @@ final class WelcomeModel: ObservableObject {
     }
 
     var browsersDetail: String {
-        browsers.isEmpty
+        guard searchesTabs else { return "Off. Browser windows are still listed, by the page they show." }
+        return browsers.isEmpty
             ? "Lightswitch can search the tabs of Chrome, Safari, Brave, Arc, Dia, Edge, Vivaldi and Chromium. None is running right now; "
                 + "the first time you open Lightswitch with one running, macOS asks whether it may read its tabs."
             : "Search the tabs open in your browsers, too. macOS asks once for each browser."
@@ -483,9 +491,15 @@ struct WelcomeView: View {
     }
 
     private var browsersStep: some View {
-        Step(number: 3, title: "Browser tabs", isOptional: true, isDone: model.browsersAreDone) {
+        Step(number: 3, title: "Browser tabs", isDone: model.browsersAreDone, accessory: {
+            Spacer()
+            Toggle("Search browser tabs", isOn: Binding(get: { model.searchesTabs }, set: { model.setSearchesTabs($0) }))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+        }) {
             Detail(model.browsersDetail)
-            if !model.browsers.isEmpty {
+            if model.searchesTabs, !model.browsers.isEmpty {
                 VStack(spacing: 6) {
                     ForEach(model.browsers) { row in
                         BrowserRowView(row: row, model: model)
@@ -533,17 +547,15 @@ struct WelcomeView: View {
 private struct Step<Accessory: View, Content: View>: View {
     let number: Int
     let title: String
-    var isOptional = false
     let isDone: Bool
     @ViewBuilder var accessory: () -> Accessory
     @ViewBuilder var content: () -> Content
 
-    init(number: Int, title: String, isOptional: Bool = false, isDone: Bool,
+    init(number: Int, title: String, isDone: Bool,
          @ViewBuilder accessory: @escaping () -> Accessory = { EmptyView() },
          @ViewBuilder content: @escaping () -> Content) {
         self.number = number
         self.title = title
-        self.isOptional = isOptional
         self.isDone = isDone
         self.accessory = accessory
         self.content = content
@@ -571,14 +583,6 @@ private struct Step<Accessory: View, Content: View>: View {
                     Text(title)
                         .font(.system(size: 14, weight: .semibold))
                     accessory()
-                    if isOptional {
-                        Text("Optional")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(.primary.opacity(0.08)))
-                    }
                 }
                 .frame(minHeight: 24)
                 content()
