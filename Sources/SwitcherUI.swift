@@ -66,6 +66,18 @@ final class SwitcherModel: ObservableObject {
             badge = "Open"
         }
 
+        /// What VoiceOver calls the row.
+        var spokenLabel: String {
+            switch target {
+            case .window(let item):
+                // Without a title of its own the window goes by its app's name already.
+                ([title] + (item.title.isEmpty ? [] : [item.appName]) + [badge].compactMap { $0 }).joined(separator: ", ")
+            case .tab(let tab): ([title, tab.browserName] + [badge].compactMap { $0 }).joined(separator: ", ")
+            // "Calculator, Open" would sound like it's open already.
+            case .app: "Open \(title)"
+            }
+        }
+
         /// The running app the row belongs to: a tab's is its browser. nil for an app that isn't running.
         var pid: pid_t? {
             switch target {
@@ -92,10 +104,14 @@ final class SwitcherModel: ObservableObject {
         }
     }
     /// Matching windows and browser tabs, then matching apps that aren't running.
-    @Published private(set) var results: [Result] = []
+    @Published private(set) var results: [Result] = [] {
+        didSet { announceSoon() }
+    }
     /// Where the apps start in `results`, if any matched.
     private(set) var firstAppIndex: Int?
-    @Published var selection = 0
+    @Published var selection = 0 {
+        didSet { announceSoon() }
+    }
     @Published private(set) var showCount = 0
     /// Without Accessibility access macOS hides window titles, so only app rows can be listed.
     @Published private(set) var needsAccessibility = false
@@ -130,6 +146,8 @@ final class SwitcherModel: ObservableObject {
     var onQuit: (pid_t) -> Void = { _ in }
     var onCancel: () -> Void = {}
     var onHeightChange: (CGFloat) -> Void = { _ in }
+    /// Something for VoiceOver to say. Only called while it's on.
+    var onAnnounce: (String) -> Void = { _ in }
 
     var hasTabs: Bool { !tabs.isEmpty }
 
@@ -144,6 +162,9 @@ final class SwitcherModel: ObservableObject {
     /// Apps that quit while the panel was open, whose windows and tabs mustn't come back with a list or read that
     /// started before.
     private var quit: Set<pid_t> = []
+    /// What VoiceOver was last given to say. nil has it say the selected row even if that sounds the same.
+    private var announced: String?
+    private var isAnnouncingSoon = false
 
     // Must mirror SwitcherView's layout: each section below the search bar adds a 1pt separator.
     var height: CGFloat {
@@ -174,6 +195,7 @@ final class SwitcherModel: ObservableObject {
         items = []
         selectionMovedByUser = false
         quit = []
+        announced = nil
         showCount += 1
     }
 
@@ -269,6 +291,7 @@ final class SwitcherModel: ObservableObject {
     func move(_ delta: Int) {
         guard !results.isEmpty else { return }
         selectionMovedByUser = true
+        announced = nil // two windows can have the same title
         selection = (selection + delta + results.count) % results.count
     }
 
@@ -354,10 +377,33 @@ final class SwitcherModel: ObservableObject {
         change()
         guard before.indices.contains(selected) else { return }
         let row = before[selected]
+        // The row that takes a closed one's place can look just like it, as with two new tabs.
+        if isRemoved(row) { announced = nil }
         if !isRemoved(row), let index = results.firstIndex(where: { $0.id == row.id && $0.title == row.title }) {
             selection = index
         } else {
             selection = max(0, min(selected - before[..<selected].filter(isRemoved).count, results.count - 1))
+        }
+    }
+
+    // MARK: VoiceOver
+
+    /// Shown and announced in place of the list when the query matches nothing.
+    var noMatches: String { hasTabs ? "No matching windows, tabs or apps" : "No matching windows or apps" }
+
+    /// Has VoiceOver say which row is selected, or that there's none, if that changed. Focus stays in the search field,
+    /// so it wouldn't by itself. One change can set `results` and `selection` several times, so this waits until it's
+    /// over.
+    private func announceSoon() {
+        guard !isAnnouncingSoon, NSWorkspace.shared.isVoiceOverEnabled else { return }
+        isAnnouncingSoon = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isAnnouncingSoon = false
+            let text = self.results.indices.contains(self.selection) ? self.results[self.selection].spokenLabel
+                : self.query.isEmpty ? nil : self.noMatches
+            if let text, text != self.announced { self.onAnnounce(text) }
+            self.announced = text
         }
     }
 
@@ -690,6 +736,16 @@ final class SwitcherPanel: NSPanel {
         let container = CardContainerView(card: Self.background(containing: hosting))
         container.onClickOutsideCard = { [weak self] in self?.orderOut(nil) }
         contentView = container
+        model.onAnnounce = { [weak self] text in self?.announce(text) }
+    }
+
+    /// Has VoiceOver say `text`. At medium priority it doesn't cut off what's being said, which arrowing quickly
+    /// through the list would do over and over.
+    private func announce(_ text: String) {
+        guard isVisible else { return } // choosing a row also selects it
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+        ])
     }
 
     private static func background(containing content: NSView) -> NSView {
@@ -856,16 +912,18 @@ struct SwitcherView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 SearchField(text: $model.query, onCommand: model.handle)
                     .overlay(alignment: .leading) {
                         // Drawn by SwiftUI rather than the field: it adapts to whatever is behind the glass, like
                         // the rows. The field's own placeholder can't, since vibrancy is off there (see SearchTextField).
                         if model.query.isEmpty {
-                            Text("Switch to window")
+                            Text(SearchField.prompt)
                                 .font(.system(size: 24))
                                 .foregroundStyle(.tertiary)
                                 .padding(.leading, 2) // where the field starts its text
                                 .allowsHitTesting(false)
+                                .accessibilityHidden(true) // it's the field's name
                         }
                     }
             }
@@ -879,6 +937,7 @@ struct SwitcherView: View {
                         .font(.system(size: 18))
                         .foregroundStyle(.orange)
                         .frame(width: 30)
+                        .accessibilityHidden(true)
                     Text("Allow Accessibility access to see window titles")
                         .font(.system(size: 13))
                     Spacer(minLength: 8)
@@ -901,10 +960,8 @@ struct SwitcherView: View {
                                         sectionTitle("Applications")
                                     }
                                     ResultRow(result: result, isSelected: index == model.selection)
-                                        .onTapGesture {
-                                            model.selection = index
-                                            model.confirm()
-                                        }
+                                        .onTapGesture { choose(index) }
+                                        .accessibilityAction { choose(index) }
                                 }
                             }
                         }
@@ -920,7 +977,7 @@ struct SwitcherView: View {
                 }
             } else if !model.query.isEmpty {
                 separator
-                Text(model.hasTabs ? "No matching windows, tabs or apps" : "No matching windows or apps")
+                Text(model.noMatches)
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
@@ -928,6 +985,11 @@ struct SwitcherView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func choose(_ index: Int) {
+        model.selection = index
+        model.confirm()
     }
 
     private var separator: some View {
@@ -947,9 +1009,36 @@ struct SwitcherView: View {
     }
 }
 
+/// The selected row's colours: the system's, which follow the accent colour, except that its white text is too faint on
+/// some of those (2.1:1 on yellow). Where it has less than the 4.5:1 Apple asks for, the text is black, which always has
+/// more than that there.
+enum SelectedRowColors {
+    static let background = NSColor.selectedContentBackgroundColor
+    static let text = NSColor(name: nil) { hasBlackText(in: $0) ? .black : .alternateSelectedControlTextColor }
+    /// Behind the badge. A tint of the text's own colour would bring the two closer, so it's one of the other.
+    static let badge = NSColor(name: nil) { (hasBlackText(in: $0) ? NSColor.white : .black).withAlphaComponent(0.2) }
+
+    private static func hasBlackText(in appearance: NSAppearance) -> Bool {
+        var color: NSColor?
+        appearance.performAsCurrentDrawingAppearance { color = background.usingColorSpace(.sRGB) }
+        guard let color else { return false }
+        func linear(_ value: CGFloat) -> CGFloat { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
+        let luminance = 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent)
+            + 0.0722 * linear(color.blueComponent)
+        return 1.05 / (luminance + 0.05) < 4.5 // white's contrast, as WCAG measures it
+    }
+}
+
 struct ResultRow: View {
     let result: SwitcherModel.Result
     let isSelected: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    /// How strong the second line and the badge are. On the selected row's colour, anything less than full strength can
+    /// be too faint.
+    private func detailOpacity(_ standard: Double) -> Double {
+        isSelected ? 1 : contrast == .increased ? 0.8 : standard
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -963,7 +1052,7 @@ struct ResultRow: View {
                     .truncationMode(.middle)
                 Text(highlighted(result.subtitle, hits: result.subtitleHits, size: 11))
                     .lineLimit(1)
-                    .opacity(isSelected ? 0.85 : 0.55)
+                    .opacity(detailOpacity(0.55))
             }
             Spacer(minLength: 8)
             if let badge = result.badge {
@@ -971,18 +1060,21 @@ struct ResultRow: View {
                     .font(.system(size: 11, weight: .medium))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Capsule().fill(.primary.opacity(isSelected ? 0.2 : 0.08)))
-                    .opacity(isSelected ? 0.9 : 0.6)
+                    .background(Capsule().fill(isSelected ? Color(nsColor: SelectedRowColors.badge) : .primary.opacity(0.08)))
+                    .opacity(detailOpacity(0.6))
             }
         }
         .padding(.horizontal, 10)
         .frame(height: Layout.rowHeight)
-        .foregroundStyle(isSelected ? Color.white : Color.primary)
+        .foregroundStyle(isSelected ? Color(nsColor: SelectedRowColors.text) : Color.primary)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isSelected ? Color.accentColor : Color.clear)
+                .fill(isSelected ? Color(nsColor: SelectedRowColors.background) : Color.clear)
         )
         .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(result.spokenLabel)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     /// Bolds the characters the query matched.
@@ -1016,6 +1108,9 @@ final class SearchTextField: NSTextField {
 
 /// AppKit text field so we get Tab / arrows / Return / Esc as editing commands before the field eats them.
 struct SearchField: NSViewRepresentable {
+    /// Shown while the field is empty, and what VoiceOver calls it.
+    static let prompt = "Switch to window"
+
     @Binding var text: String
     var onCommand: (Selector) -> Bool
 
@@ -1028,6 +1123,7 @@ struct SearchField: NSViewRepresentable {
         field.cell?.wraps = false
         field.cell?.isScrollable = true
         field.cell?.usesSingleLineMode = true
+        field.setAccessibilityLabel(Self.prompt)
         field.delegate = context.coordinator
         return field
     }
