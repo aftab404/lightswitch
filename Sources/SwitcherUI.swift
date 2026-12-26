@@ -888,7 +888,8 @@ final class SwitcherModel: ObservableObject {
     /// For a term that matches nothing even with a typo in one of its words: the best `appFirst` reading of it with one
     /// letter left out, never the first, for an extra or wrong letter in an app's name run into a title, as in "cfrwebshop"
     /// for "crwebshop" (a webshop window in Cursor). Only for terms of five or more letters whose first letter starts a word
-    /// of `appName`, and scored as a typo.
+    /// of `appName`. Ranked below a typo in a single word, however well it scores: the letters after the app's name can be
+    /// scattered through the title, so "cusror" would otherwise list "Sprint board" in Chrome before Cursor.
     private static func leavingOutOne(_ term: [Character], appName: [Character],
                                       _ appFirst: ([Character]) -> Fuzzy.Match?) -> Fuzzy.Match? {
         guard term.count > Fuzzy.minimumTypoTerm, term.count <= Fuzzy.maximumTypoTerm else { return nil }
@@ -902,7 +903,7 @@ final class SwitcherModel: ObservableObject {
             shorter.remove(at: index)
             if let match = appFirst(shorter), match.score > best?.score ?? Int.min { best = match }
         }
-        return best.map { Fuzzy.Match(score: Fuzzy.typoScoreBase + $0.score, positions: $0.positions) }
+        return best.map { Fuzzy.Match(score: 2 * Fuzzy.typoScoreBase + $0.score, positions: $0.positions) }
     }
 
     /// `term` read as an app's name and then a title, in `text` that's the name, `length` characters long, a space and
