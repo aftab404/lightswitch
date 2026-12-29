@@ -64,8 +64,8 @@ struct Window {
 /// An app in the Start menu's list that the panel can open.
 struct App {
     std::wstring key;
-    /// Its ID in shell:AppsFolder, or empty if only the key is known.
-    std::wstring launchID;
+    /// What opens it: its place in the Start menu's list, or its program. Empty if only the key is known.
+    std::wstring launch;
     std::wstring name;
     /// The row's second line.
     std::wstring detail;
@@ -247,6 +247,11 @@ public:
 private:
     std::vector<Visit> visits_;
 };
+
+/// Whether an entry of the Start menu's list is an app: not a manual, a website, a folder or an uninstaller. `target` is what
+/// its shortcut leads to, if it says: a file, an address like "steam://…", or a place in Windows like "::{52205FD8-…}", which
+/// is how File Explorer and the Control Panel are listed.
+bool isApp(const std::wstring& name, const std::wstring& id, const std::wstring& target);
 
 /// Windows adds the app to most titles ("Q4 roadmap - Notepad"). The row's second line has it already.
 std::wstring titleWithoutApp(std::wstring title, const std::wstring& appName);

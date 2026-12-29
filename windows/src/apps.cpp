@@ -66,50 +66,45 @@ static std::wstring describe(const std::wstring& path) {
 
 // MARK: The list
 
-/// Start menu folders also have manuals, websites and uninstallers in them.
-static bool isApp(const std::wstring& name, const std::wstring& id, const std::wstring& target) {
-    if (name.empty() || id.empty() || lowered(name).starts_with(L"uninstall ")) return false;
-    if (id.starts_with(L"http:") || id.starts_with(L"https:")) return false;
-    if (target.empty()) return true;
-    const std::wstring type = lowered(PathFindExtensionW(target.c_str())), file = lowered(PathFindFileNameW(target.c_str()));
-    if (file.starts_with(L"unins")) return false;
-    return type == L".exe" || type == L".msc" || type == L".bat" || type == L".cmd" || type == L".cpl";
+static const std::wstring explorerID = L"Microsoft.Windows.Explorer";
+
+static Entry entry(const std::wstring& name, const std::wstring& id, const std::wstring& launch, const std::wstring& target, bool hasProgram) {
+    auto app = std::make_shared<App>();
+    app->key = hasProgram ? lowered(target) : id;
+    app->launch = launch;
+    app->name = name;
+    const size_t slash = target.starts_with(L"::") ? std::wstring::npos : target.rfind(L'\\');
+    app->detail = slash == std::wstring::npos ? L"App" : target.substr(0, slash);
+    std::wstring search = name;
+    if (hasProgram) {
+        const std::wstring program = target.substr(slash + 1, target.size() - slash - 5); // without ".exe"
+        if (lowered(program) != lowered(name)) search += L" " + program;
+    }
+    app->searchText = fuzzy::Text(chars::decode(search));
+    return {app, hasProgram};
 }
 
 static std::vector<Entry> read() {
     std::vector<Entry> found;
-    Com<IShellItem> folder;
+    Com<IShellItem> folder, item;
     Com<IEnumShellItems> items;
-    if (FAILED(SHCreateItemFromParsingName(L"shell:AppsFolder", nullptr, IID_IShellItem, folder.putVoid()))) return found;
-    if (FAILED(folder->BindToHandler(nullptr, BHID_EnumItems, IID_IEnumShellItems, items.putVoid()))) return found;
-    for (Com<IShellItem> item; items->Next(1, item.put(), nullptr) == S_OK;) {
+    if (SUCCEEDED(SHCreateItemFromParsingName(L"shell:AppsFolder", nullptr, IID_IShellItem, folder.putVoid())))
+        folder->BindToHandler(nullptr, BHID_EnumItems, IID_IEnumShellItems, items.putVoid());
+    while (items && items->Next(1, item.put(), nullptr) == S_OK) {
         Com<IShellItem2> details;
         item->QueryInterface(IID_IShellItem2, details.putVoid());
         const std::wstring name = textOf(item.p, SIGDN_NORMALDISPLAY), id = textOf(item.p, SIGDN_PARENTRELATIVEPARSING);
         const std::wstring target = textOf(details.p, L"System.Link.TargetParsingPath");
         if (!isApp(name, id, target)) continue;
-
-        Entry entry;
-        entry.hasProgram = lowered(target).ends_with(L".exe") && textOf(details.p, L"System.Link.Arguments").empty();
-        auto app = std::make_shared<App>();
-        app->key = entry.hasProgram ? lowered(target) : id;
-        app->launchID = id;
-        app->name = name;
-        wchar_t place[MAX_PATH] = {};
-        wcsncpy(place, target.c_str(), MAX_PATH - 1);
-        PathRemoveFileSpecW(place);
-        app->detail = *place ? place : L"App";
-        std::wstring search = name;
-        if (entry.hasProgram) {
-            wchar_t program[MAX_PATH] = {};
-            wcsncpy(program, PathFindFileNameW(target.c_str()), MAX_PATH - 1);
-            PathRemoveExtensionW(program);
-            if (lowered(program) != lowered(name)) search += std::wstring(L" ") + program;
-        }
-        app->searchText = fuzzy::Text(chars::decode(search));
-        entry.app = app;
-        found.push_back(std::move(entry));
+        const bool hasProgram = lowered(target).ends_with(L".exe") && textOf(details.p, L"System.Link.Arguments").empty();
+        found.push_back(entry(name, id, folderPrefix + id, target, hasProgram));
     }
+    // Always there, like the Finder on the Mac, even if its shortcut isn't.
+    wchar_t windows[MAX_PATH] = {};
+    GetWindowsDirectoryW(windows, MAX_PATH);
+    const std::wstring explorer = std::wstring(windows) + L"\\explorer.exe";
+    if (std::none_of(found.begin(), found.end(), [&](const Entry& entry) { return entry.app->key == explorerID || entry.app->key == lowered(explorer); }))
+        found.push_back(entry(L"File Explorer", L"", explorer, explorer, true));
     std::sort(found.begin(), found.end(), [](const Entry& a, const Entry& b) {
         return StrCmpLogicalW(a.app->name.c_str(), b.app->name.c_str()) < 0;
     });
@@ -151,10 +146,9 @@ std::vector<AppPtr> launchable(const std::vector<Window>& windows) {
 }
 
 std::wstring keyOf(const std::wstring& id, const std::wstring& program) {
-    for (const Entry& entry : all) if (!id.empty() && entry.app->launchID == id) return entry.app->key;
+    for (const Entry& entry : all) if (!id.empty() && entry.app->launch == folderPrefix + id) return entry.app->key;
     // File Explorer's entry doesn't say which program it is.
-    const std::wstring explorer = L"Microsoft.Windows.Explorer";
-    return program.ends_with(L"\\explorer.exe") && byKey.count(explorer) ? explorer : L"";
+    return program.ends_with(L"\\explorer.exe") && byKey.count(explorerID) ? explorerID : L"";
 }
 
 // MARK: Names
@@ -171,9 +165,8 @@ std::wstring name(const std::wstring& key, const std::wstring& path) {
 // MARK: Opening
 
 void open(const App& app) {
-    std::wstring target = app.launchID.empty() ? app.key : folderPrefix + app.launchID;
     auto known = byKey.find(app.key);
-    if (app.launchID.empty() && known != byKey.end()) target = folderPrefix + known->second->launchID;
+    const std::wstring target = !app.launch.empty() ? app.launch : known != byKey.end() ? known->second->launch : app.key;
     AllowSetForegroundWindow(ASFW_ANY);
     if (INT_PTR(ShellExecuteW(nullptr, nullptr, target.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) MessageBeep(MB_ICONWARNING);
 }
@@ -273,7 +266,7 @@ const Icon* icon(const std::wstring& key, int size) {
     if (known != icons.end()) return known->second.pixels.empty() ? nullptr : &known->second;
     icons[key]; // it's being read
     auto app = byKey.find(key);
-    const std::wstring source = app != byKey.end() ? folderPrefix + app->second->launchID
+    const std::wstring source = app != byKey.end() ? app->second->launch
         : key.find(L'\\') == std::wstring::npos ? folderPrefix + key : key;
     inBackground([key, source, size] {
         auto icon = std::make_shared<Icon>(readIcon(source, size));

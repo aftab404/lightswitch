@@ -242,6 +242,17 @@ static void checkHistory() {
     check("Firefox's, and the closest fit", VisitedTab{L"Inbox - old \u2014 Mozilla Firefox", L""}.find(open) == open[1]);
 }
 
+static void checkApps() {
+    check("Start menu apps", isApp(L"Paint", L"x", L"C:\\Windows\\mspaint.exe") && isApp(L"Calculator", L"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", L"")
+        && isApp(L"Services", L"x", L"C:\\Windows\\system32\\services.msc") && isApp(L"Tool", L"x", L"C:\\Tools\\Tool.appref-ms"));
+    check("places in Windows, like File Explorer", isApp(L"File Explorer", L"Microsoft.Windows.Explorer", L"::{52205FD8-5DFB-447D-801A-D0B52F2E83E1}")
+        && isApp(L"Control Panel", L"Microsoft.Windows.ControlPanel", L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0"));
+    check("games by address", isApp(L"Some Game", L"x", L"steam://rungameid/1"));
+    check("not manuals, websites, folders or uninstallers", !isApp(L"Manual", L"x", L"C:\\App\\Manual.PDF") && !isApp(L"Website", L"https://example.com/", L"")
+        && !isApp(L"Website", L"x", L"https://example.com/a.exe") && !isApp(L"Samples", L"x", L"C:\\App\\Samples") && !isApp(L"Remove", L"x", L"C:\\App\\unins000.exe")
+        && !isApp(L"Uninstall App", L"x", L"C:\\App\\setup.exe"));
+}
+
 static void checkTitles() {
     check("the app's name goes from titles", titleWithoutApp(L"Q4 roadmap - Notepad", L"Notepad") == L"Q4 roadmap"
         && titleWithoutApp(L"Report - Word", L"Microsoft Word") == L"Report" && titleWithoutApp(L"Docs \u2014 Mozilla Firefox", L"Firefox") == L"Docs"
@@ -271,6 +282,7 @@ int main() {
     checkSelection();
     checkPins();
     checkHistory();
+    checkApps();
     checkTitles();
     printf(failed ? "%d FAILED\n" : "All passed\n", failed);
     return failed ? 1 : 0;

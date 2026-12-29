@@ -853,6 +853,20 @@ static std::wstring lowered(std::wstring_view text) {
     return result;
 }
 
+bool isApp(const std::wstring& name, const std::wstring& id, const std::wstring& target) {
+    const std::wstring place = lowered(target.empty() ? id : target);
+    if (name.empty() || place.empty() || lowered(name).starts_with(L"uninstall ")) return false;
+    if (place.starts_with(L"http:") || place.starts_with(L"https:")) return false;
+    if (target.empty() || place.starts_with(L"::")) return true;
+    const std::wstring file = place.substr(place.find_last_of(L"\\/") + 1);
+    if (file.starts_with(L"unins")) return false;
+    const size_t dot = file.rfind(L'.');
+    if (dot == std::wstring::npos) return place.find(L"://") != std::wstring::npos; // or it's a folder
+    static const std::set<std::wstring> documents{L".txt", L".rtf", L".pdf", L".doc", L".docx", L".htm", L".html", L".mht", L".chm",
+                                                  L".hlp", L".url", L".website", L".md", L".log", L".ini", L".xml"};
+    return !documents.count(file.substr(dot));
+}
+
 std::wstring titleWithoutApp(std::wstring title, const std::wstring& appName) {
     // Edge puts a zero-width space in its own name.
     std::erase_if(title, [](wchar_t c) { return c >= 0x200B && c <= 0x200F; });
