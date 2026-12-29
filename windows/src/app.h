@@ -1,0 +1,152 @@
+// What the Windows parts of Lightswitch share.
+#pragma once
+#include "model.h"
+#include <windows.h>
+#include <functional>
+
+#define LIGHTSWITCH_VERSION_W L"" LIGHTSWITCH_VERSION // from build.sh, which takes it from the Mac app's Info.plist
+
+constexpr int appIconID = 1;
+extern HINSTANCE instance;
+
+/// Runs `work` on the main thread soon. Everything but the reading in the background happens there.
+void onMain(std::function<void()> work);
+/// Runs `work` on a thread of its own, in a COM apartment of its own if it needs the shell.
+void inBackground(std::function<void()> work, bool usesShell = false);
+
+template <typename T> struct Com {
+    T* p = nullptr;
+    Com() = default;
+    Com(const Com& other) : p(other.p) { if (p) p->AddRef(); }
+    Com(Com&& other) noexcept : p(other.p) { other.p = nullptr; }
+    ~Com() { if (p) p->Release(); }
+    Com& operator=(Com other) noexcept { std::swap(p, other.p); return *this; }
+    T* operator->() const { return p; }
+    explicit operator bool() const { return p; }
+    T** put() { if (p) p->Release(); p = nullptr; return &p; }
+    void** putVoid() { return reinterpret_cast<void**>(put()); }
+};
+
+struct Shortcut {
+    UINT key = VK_SPACE, modifiers = MOD_ALT;
+    bool operator==(const Shortcut&) const = default;
+    /// Like "Alt+Space".
+    std::wstring name() const;
+    /// The modifiers held right now, as RegisterHotKey has them.
+    static UINT heldModifiers();
+    static std::wstring modifierNames(UINT modifiers);
+};
+
+/// Kept in HKEY_CURRENT_USER\Software\Lightswitch, which the uninstaller removes.
+namespace settings {
+Shortcut shortcut();
+void setShortcut(const Shortcut& shortcut);
+bool searchesTabs();
+void setSearchesTabs(bool on);
+bool isWelcomed();
+void setWelcomed();
+std::vector<Pin> pins();
+void setPins(const std::vector<Pin>& pins);
+
+/// Whether this copy was put here by the installer. Others don't start with Windows: they may be about to go.
+bool isInstalled();
+bool startsWithWindows();
+void setStartsWithWindows(bool on);
+/// It starts with Windows unless that's been turned off.
+void syncStartup();
+}
+
+namespace apps {
+/// Rereads the Start menu's list of apps in the background if it's a minute old, then calls `onUpdate`.
+void refreshIfStale();
+extern std::function<void()> onUpdate;
+/// The apps that have no window listed already.
+std::vector<AppPtr> launchable(const std::vector<Window>& windows);
+/// Whether `id` is an app that a browser or the like made from a web page. It counts as an app of its own.
+bool isWebApp(const std::wstring& id);
+/// The Start menu's name for an app, or else the one its program file gives.
+std::wstring name(const std::wstring& key, const std::wstring& path);
+void open(const App& app);
+
+struct Icon {
+    UINT32 width = 0, height = 0;
+    std::vector<UINT32> pixels; // premultiplied BGRA
+};
+/// The app's icon at `size` pixels if it's been read. If not, it's read in the background, then `onIcon` is called.
+const Icon* icon(const std::wstring& key, int size);
+extern std::function<void()> onIcon;
+}
+
+namespace windows {
+/// Follows which window you're in, and in a browser which tab.
+void startTracking();
+/// Every window Alt+Tab would show, on every desktop, the ones you were in last first.
+std::vector<Window> list();
+/// Whether `hwnd` is still there, for a window that was listed.
+bool isListed(HWND hwnd);
+void focus(HWND hwnd);
+/// Both say whether the window was told to. They leave it to the window what comes of it.
+bool close(HWND hwnd);
+bool minimize(HWND hwnd);
+/// Lightswitch switched to `tab`, or read that it's the one you're on, or closed it.
+void visited(const Tab& tab);
+void closed(const Tab& tab);
+}
+
+namespace tabs {
+bool isBrowser(const std::wstring& app);
+/// Starts reading the tabs of the browsers among `windows`, unless a read of one is still going. Returns the ones being
+/// read, each of which will call `onUpdate`, with nothing if its tabs couldn't be read.
+std::set<std::wstring> refresh(const std::vector<Window>& windows);
+extern std::function<void(const std::wstring& app, std::optional<Tabs> tabs)> onUpdate;
+/// Makes `tab` the one its window shows. Calls back with whether it did.
+void select(const Tab& tab, std::function<void(bool)> done);
+/// Calls back with whether the tab is gone and the browser's tabs afterwards, if they could be read. `windows` are the
+/// browser's.
+void close(const Tab& tab, const std::vector<Window>& windows, std::function<void(bool, std::optional<Tabs>)> done);
+}
+
+/// The switcher itself: a window without a frame whose every pixel Lightswitch draws, so nothing can add a border or show
+/// it half drawn.
+namespace panel {
+void create(Model& model);
+bool isVisible();
+void show();
+/// With `returnsFocus`, to the window you were in.
+void hide(bool returnsFocus);
+/// Makes it invisible while it stays the active window, which is what may start apps in front.
+void fadeOut();
+/// Draws it again soon.
+void invalidate();
+extern std::function<void()> onHide;
+}
+
+namespace setup {
+/// The welcome window, which is also Setup.
+void show();
+bool isVisible();
+void switcherDidOpen();
+/// Rereads the shortcut, after it was changed or freed.
+void refresh();
+void recordShortcut();
+bool isRecording();
+/// The shortcut was pressed while recording, so it's kept.
+void keepShortcut();
+}
+
+namespace about {
+void show();
+void checkForUpdates();
+void reportProblem();
+/// A message with a heading and buttons. Returns the index of the one that was pressed, or -1.
+int ask(const std::wstring& heading, const std::wstring& text, const std::vector<std::wstring>& buttons);
+void openLink(const std::wstring& address);
+}
+
+/// The parts of main.cpp the other windows need.
+namespace lightswitch {
+Shortcut shortcut();
+bool hasShortcut();
+/// Tries a shortcut. Returns why it can't be used, or nothing once it's in use.
+std::wstring useShortcut(const Shortcut& shortcut);
+}

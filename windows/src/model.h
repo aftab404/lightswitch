@@ -1,0 +1,266 @@
+// What the panel lists and what's selected: the model from Sources/SwitcherUI.swift, the pins from Pins.swift and the
+// visit history from Windows.swift. No Windows headers, so check.cpp can run it anywhere.
+//
+// An "app" here is a key: the path of its .exe in lower case, or a Store app's ID. On the Mac that's a process, but on
+// Windows one app can be several processes, and one process can show the windows of several apps.
+#pragma once
+#include "fuzzy.h"
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+struct Tab {
+    std::wstring app, browserName;
+    uint32_t pid = 0;
+    uintptr_t hwnd = 0;
+    /// What the browser calls the tab for as long as it's open.
+    std::wstring id;
+    /// Its position in the window, from 0.
+    int index = 0;
+    /// Whether it's the tab its window shows, which makes it that window's row.
+    bool active = false;
+    std::wstring title;
+    /// The title and browser name, which queries match like a window's title and app name, and the other way around.
+    fuzzy::Text nameText, browserFirstText;
+
+    /// Call once the names are set.
+    void prepare();
+    std::wstring rowID() const;
+};
+using TabPtr = std::shared_ptr<const Tab>;
+using Tabs = std::vector<TabPtr>;
+
+/// A tab you were on: by its window's title, which follows the current tab ("Inbox - Google Chrome"), or by the tab
+/// itself when Lightswitch switched to it or read it.
+struct VisitedTab {
+    std::wstring title, id;
+
+    bool isSame(const VisitedTab& other) const;
+    /// This tab among one window's `tabs`. A page that has changed its title since, or a tab that was closed, isn't found.
+    TabPtr find(const Tabs& tabs) const;
+};
+
+struct Window {
+    uintptr_t hwnd = 0;
+    uint32_t pid = 0;
+    std::wstring app, appName, title;
+    bool isMinimized = false;
+    /// The window you're in, and the one you were in before it, which the switcher preselects.
+    bool isCurrent = false, isPrevious = false;
+    /// For a browser window, the tabs you were on in it, most recent first: in the window you're in, the ones since you
+    /// came from the previous window; in that one, the tab you left it on.
+    std::vector<VisitedTab> visitedTabs;
+
+    std::wstring rowID() const;
+    const std::wstring& displayTitle() const { return title.empty() ? appName : title; }
+};
+
+/// An app in the Start menu's list that the panel can open.
+struct App {
+    std::wstring key;
+    /// Its ID in shell:AppsFolder, or empty if only the key is known.
+    std::wstring launchID;
+    std::wstring name;
+    /// The row's second line.
+    std::wstring detail;
+    /// What queries match: the name, then the program's own name when it differs ("Word" and "winword").
+    fuzzy::Text searchText;
+};
+using AppPtr = std::shared_ptr<const App>;
+
+/// A row pinned to the top of the list. When its window or tab is gone it stands for the app, so its row, and with it its
+/// number, stays where it is.
+struct Pin {
+    static constexpr int limit = 9; // as many as 1 to 9 reach
+
+    enum class Kind { App, Window, Tab };
+    int id = 0;
+    std::wstring app, appName;
+    Kind kind = Kind::App;
+    /// The process the window and tab IDs are from. Another one's can have the same IDs.
+    uint32_t pid = 0;
+    uintptr_t hwnd = 0;
+    std::wstring tabID;
+    /// Finds the window or tab again once its app has restarted, if it has the same title then.
+    std::wstring title;
+
+    bool operator==(const Pin&) const = default;
+};
+
+struct Row {
+    enum class Kind { Window, Tab, App };
+    Kind kind;
+    Window window;
+    TabPtr tab;
+    AppPtr app;
+    std::wstring id, title, subtitle, badge;
+    /// The characters the query matched, as code points.
+    std::set<int> titleHits, subtitleHits;
+    bool isPinned = false;
+
+    explicit Row(const Window& window);
+    Row(TabPtr tab, std::wstring badge);
+    explicit Row(AppPtr app);
+
+    /// The app whose windows it's among; empty for an app to open.
+    std::wstring appKey() const;
+    /// What a screen reader calls the row.
+    std::wstring spokenLabel() const;
+};
+
+/// A callback that does nothing until it's set.
+template <typename... Arguments> struct Callback : std::function<void(Arguments...)> {
+    Callback() : std::function<void(Arguments...)>([](Arguments...) {}) {}
+    using std::function<void(Arguments...)>::operator=;
+};
+
+class Model {
+public:
+    Callback<const Window&> onConfirm;
+    Callback<const Tab&> onSwitchToTab;
+    Callback<const App&> onOpen;
+    Callback<const Window&> onCloseWindow;
+    Callback<const Tab&> onCloseTab;
+    /// Quit and minimize all of an app's windows.
+    Callback<const std::wstring&> onQuit, onMinimizeApp;
+    Callback<const Window&> onMinimize;
+    Callback<> onCancel;
+    Callback<> onBeep;
+    /// What's listed, what's selected or a badge changed.
+    Callback<> onChange;
+    Callback<const std::vector<Pin>&> onPinsChange;
+
+    const std::wstring& query() const { return query_; }
+    const std::vector<Row>& results() const { return results_; }
+    const std::vector<Window>& items() const { return items_; }
+    const std::vector<Pin>& pins() const { return pins_; }
+    int selection() const { return selection_; }
+    /// Where the apps start in `results`, or -1.
+    int firstAppIndex() const { return firstAppIndex_; }
+    /// Changes when the list is another one that has to start from the top.
+    int listID() const { return listID_; }
+    bool hasTabs() const { return !tabs_.empty(); }
+    /// The number a row shows, or 0. Pinned rows always do, except while searching, when they're in other places.
+    int numberOfRow(int index, bool showsAll) const;
+    /// Shown and announced in place of the list when the query matches nothing.
+    std::wstring noMatches() const;
+
+    void prepareForShow();
+    void setQuery(const std::wstring& query);
+    void setItems(std::vector<Window> items);
+    void setApps(std::vector<AppPtr> apps);
+    void setTabs(const std::wstring& app, Tabs tabs);
+    void setPins(std::vector<Pin> pins);
+    /// Apps whose tabs are still being read. A tab pinned in one can't be found yet.
+    void setUnreadBrowsers(std::set<std::wstring> apps);
+
+    void move(int delta);
+    void select(int index);
+    void confirm();
+    /// Goes to the row with that number, once it's there.
+    void pick(int number);
+    void togglePin();
+    void closeSelected();
+    void quitSelected();
+    void minimizeSelected();
+    void minimizeSelectedApp();
+    /// Esc clears the query first, then closes.
+    void cancel();
+
+    /// A close that didn't close anything is over.
+    void closeEnded(const std::wstring& rowID);
+    /// The window is gone. If it was closed from here, it's unpinned too: otherwise another window of its app would take
+    /// its place, for the next Ctrl+W to close.
+    void windowClosed(uintptr_t hwnd);
+    /// The browser's tabs after closing `tab`, or after trying to: the page can ask first, and the tab stay open.
+    void tabClosed(const Tab& tab, bool isClosed, Tabs left);
+    void setMinimized(uintptr_t hwnd, bool isMinimized);
+
+    /// The tab you're on, if you're in a browser window whose tabs were read.
+    TabPtr currentTab() const;
+    const Window* window(uintptr_t hwnd) const;
+
+private:
+    std::wstring query_;
+    std::vector<Row> results_;
+    int firstAppIndex_ = -1, selection_ = 0, listID_ = 0;
+    std::vector<Window> items_;
+    std::vector<AppPtr> apps_;
+    /// The tabs of each browser that could be read. They're listed in place of that browser's windows.
+    std::map<std::wstring, Tabs> tabs_;
+    std::vector<Pin> pins_;
+    std::vector<Row> pinnedRows_;
+    /// The pins whose rows are the window or tab that was pinned, rather than what stands in for it.
+    std::set<int> foundPins_;
+    std::set<std::wstring> unreadBrowsers_;
+    /// Rows whose window or tab is being closed, each with its pin's ID if it's pinned, or 0.
+    std::map<std::wstring, int> closing_;
+    /// The number pressed before its row was there, or 0.
+    int pendingPick_ = 0;
+    /// Whether the user has typed or moved the selection since the panel opened. Until then it follows where they were
+    /// before, which can be a tab that's only listed once its browser's tabs arrive.
+    bool selectionMovedByUser_ = false;
+
+    const Row* selected() const;
+    void keepingSelection(const std::function<void()>& change);
+    void removingRows(const std::function<bool(const Row&)>& isRemoved, const std::function<void()>& change);
+    int indexOf(const Row& row) const;
+    Tabs tabsOf(const Window& window) const;
+    TabPtr previousTab() const;
+    bool isListedAsTabs(const Window& window) const;
+    std::optional<Row> rowFor(const Window& window) const;
+    Row rowFor(const TabPtr& tab) const;
+    std::optional<Pin> pinFor(const Row& row) const;
+    void changePins(std::vector<Pin> pins);
+    void placePins();
+    void unpinClosed(const std::wstring& rowID);
+    void pickIfReady();
+    void refilter();
+};
+
+/// Where you've been, most recent first: windows, and in browser windows the tabs you were on, so a window can come up
+/// once for each of its tabs.
+class VisitHistory {
+public:
+    struct Visit {
+        uintptr_t hwnd = 0;
+        /// The tab a browser window was on.
+        std::optional<VisitedTab> tab;
+    };
+
+    void record(Visit visit);
+    void forget(uintptr_t hwnd);
+    /// Forgets being on `tab`, which was closed, so the visit before it counts instead.
+    void forget(uintptr_t hwnd, const VisitedTab& tab);
+    const std::vector<Visit>& visits() const { return visits_; }
+
+    /// Puts windows in the order you were last in them, ones you haven't been in as they are after those, and minimized
+    /// ones last. Marks `current` and the window you came from, which goes right after it.
+    void arrange(std::vector<Window>& windows, uintptr_t current) const;
+
+private:
+    std::vector<Visit> visits_;
+};
+
+/// Windows adds the app to most titles ("Q4 roadmap - Notepad"). The row's second line has it already.
+std::wstring titleWithoutApp(std::wstring title, const std::wstring& appName);
+
+/// Chrome adds what a tab is doing to its name ("Inbox - Audio playing - Memory usage - 175MB"). Its strings are translated,
+/// so this only knows the English ones; in other languages they stay on.
+std::wstring titleWithoutTabState(std::wstring name);
+
+/// "v1.10.2" is newer than "1.9". Empty if there's no version in `text`.
+std::vector<int> parseVersion(std::string_view text);
+bool isNewer(const std::vector<int>& a, const std::vector<int>& b);
+
+/// GitHub's answer about the latest release.
+struct Release {
+    std::vector<int> version;
+    /// Whether it has a LightswitchSetup.exe. Releases can be for the Mac only.
+    bool hasInstaller = false;
+};
+Release parseRelease(std::string_view json);
