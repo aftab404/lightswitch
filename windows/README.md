@@ -42,7 +42,11 @@ A change to the search or the ranking belongs in both apps.
 
 ## Releasing
 
-Windows and the Mac have their own version numbers and releases, so a change to one doesn't offer the other an update.
+Windows and the Mac have their own releases, so a change to one doesn't offer the other an update. The first two parts of the
+version are the same on both and say which features it has; the last part is each system's own:
+
+- **A change to one system only** raises its last number: Windows goes from 1.3.1 to 1.3.2 and the Mac stays where it is.
+- **A new feature for both** raises the first or second number on both, and the last one starts over: both become 1.4.
 
 1. Raise the number in `VERSION`, commit, run `./build.sh` and try the installer.
 2. Publish a release tagged `windows-v` and the number, such as `windows-v1.4`, with `LightswitchSetup.exe` in it, and **not as the
