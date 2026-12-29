@@ -57,4 +57,11 @@ version are the same on both and say which features it has; the last part is eac
    gh release create windows-v1.4 ../build/LightswitchSetup.exe --latest=false --title "Lightswitch 1.4 for Windows"
    ```
 
+3. The download links on the site and in the main README have the number in them. Point them at the new release, from the folder above
+   this one, and push that to `main`:
+
+   ```bash
+   sed -i '' "s#windows-v[0-9.]*/LightswitchSetup.exe#windows-v$(cat windows/VERSION)/LightswitchSetup.exe#" index.html README.md
+   ```
+
 Check for Updates on Windows offers the newest release with such a tag. It skips betas (`--prerelease`).

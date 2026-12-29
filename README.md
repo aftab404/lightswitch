@@ -6,9 +6,13 @@
 
 ![Lightswitch: type a few letters to jump to a window or a browser tab or to open an app, and ⌘Space Return to flip back](media/lightswitch-demo.gif)
 
-Spotlight-style fuzzy window switcher that finds browser tabs and opens apps too. Press ⌘Space (or a shortcut you pick) and start typing a window title, browser tab or app name. Tabs open in Chrome, Safari, Brave, Arc, Dia (beta), Edge, Vivaldi and Chromium are listed too, each browser window as its tabs, and typing matches them on their title or address. Installed apps that aren't running yet are listed under Applications, below the matching windows and tabs. Tab / Shift-Tab (or ↓/↑, ⌘J/⌘K) move the selection, Return jumps to that window or tab or opens that app, ⌘P pins the selected row to the top and ⌘1 to ⌘9 jump to a row by its number, ⌘W closes the selected window or tab, ⌘M minimizes its window, ⌘H hides its app, ⌘Q quits it, and Esc clears the query or closes the panel.
+Spotlight-style fuzzy window switcher for macOS and Windows that finds browser tabs and opens apps too. Press ⌘Space (or a shortcut you pick) and start typing a window title, browser tab or app name. Tabs open in Chrome, Safari, Brave, Arc, Dia (beta), Edge, Vivaldi and Chromium are listed too, each browser window as its tabs, and typing matches them on their title or address. Installed apps that aren't running yet are listed under Applications, below the matching windows and tabs. Tab / Shift-Tab (or ↓/↑, ⌘J/⌘K) move the selection, Return jumps to that window or tab or opens that app, ⌘P pins the selected row to the top and ⌘1 to ⌘9 jump to a row by its number, ⌘W closes the selected window or tab, ⌘M minimizes its window, ⌘H hides its app, ⌘Q quits it, and Esc clears the query or closes the panel.
+
+On Windows the shortcut is Alt+Space, and Alt or Ctrl does what ⌘ does. The rest of this page is about the Mac app; [windows/README.md](windows/README.md) has what's different on Windows.
 
 ## Download
+
+### Mac
 
 **[Download Lightswitch.dmg](https://github.com/aftab404/lightswitch/releases/latest/download/Lightswitch.dmg)** (macOS 14 or later, Apple silicon and Intel). Open it and drag Lightswitch into Applications.
 
@@ -19,6 +23,10 @@ The app isn't notarized by Apple yet, so the first launch needs one extra confir
 3. Next to the message about Lightswitch, click **Open Anyway**, then confirm with your password or Touch ID.
 
 You only do this once per version. Lightswitch then opens its welcome window, which walks you through the one-time setup below.
+
+### Windows
+
+**[Download LightswitchSetup.exe](https://github.com/aftab404/lightswitch/releases/download/windows-v1.3.3/LightswitchSetup.exe)** (Windows 10 or later). Open it and click Install; it needs no administrator rights. It isn't signed yet, so Windows may show a warning first: click **More info**, then **Run anyway**.
 
 ## Build from source
 

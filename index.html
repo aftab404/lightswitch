@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lightswitch: flip to any window</title>
-<meta name="description" content="Lightswitch is a featherweight, Spotlight-style window switcher for macOS that finds browser tabs and opens apps too. Press ⌘Space, type a few letters of any window, tab or app, and you're there.">
+<meta name="description" content="Lightswitch is a featherweight, Spotlight-style window switcher for macOS and Windows that finds browser tabs and opens apps too. Press ⌘Space, or Alt+Space on Windows, type a few letters of any window, tab or app, and you're there.">
 <link rel="icon" type="image/png" href="assets/favicon.png">
 <link rel="apple-touch-icon" href="assets/icon-512.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Lightswitch: flip to any window">
-<meta property="og:description" content="A featherweight, Spotlight-style window switcher for macOS that finds browser tabs and opens apps too. ⌘Space, a few letters, Return.">
+<meta property="og:description" content="A featherweight, Spotlight-style window switcher for macOS and Windows that finds browser tabs and opens apps too. One shortcut, a few letters, Return.">
 <meta property="og:url" content="https://aftab404.github.io/lightswitch/">
 <meta property="og:image" content="https://aftab404.github.io/lightswitch/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -317,6 +317,8 @@
   .install { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
   .step-card { background: var(--bg-elev); border-radius: 20px; padding: 26px; box-shadow: inset 0 0 0 1px var(--line), var(--shadow); }
   .step-card.wide { grid-column: 1 / -1; }
+  .platform { grid-column: 1 / -1; margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+  * + .platform { margin-top: 30px; }
   .step-num {
     display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
     font-size: 14px; font-weight: 700; color: #1d1300; background: var(--amber); margin-bottom: 14px;
@@ -407,21 +409,25 @@
   <div class="wrap">
     <section class="hero">
       <img class="hero-icon" src="assets/icon-512.png" alt="Lightswitch app icon: a wall light switch flipped on">
-      <p class="eyebrow">A window switcher for macOS</p>
+      <p class="eyebrow">A window switcher for macOS and Windows</p>
       <h1>Flip to any window.</h1>
-      <p class="lede">Lightswitch is a featherweight, Spotlight-style window switcher that finds browser tabs and opens apps too. Press ⌘Space, type a few letters of any window, tab or app, and hit Return. That's it.</p>
+      <p class="lede">Lightswitch is a featherweight, Spotlight-style window switcher that finds browser tabs and opens apps too. Press ⌘Space, or Alt+Space on Windows, type a few letters of any window, tab or app, and hit Return. That's it.</p>
       <div class="cta">
         <a class="btn btn-primary" href="https://github.com/aftab404/lightswitch/releases/latest/download/Lightswitch.dmg">
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
           Download for Mac
+        </a>
+        <a class="btn btn-primary" href="https://github.com/aftab404/lightswitch/releases/download/windows-v1.3.3/LightswitchSetup.exe">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+          Download for Windows
         </a>
         <a class="btn btn-secondary" href="https://github.com/aftab404/lightswitch">
           <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
           View on GitHub
         </a>
       </div>
-      <p class="fineprint">Free and open source (MIT) · macOS 14 or later · Apple silicon and Intel</p>
-      <p class="fineprint">Not notarized yet, so the first launch needs a one-time “Open Anyway”. <a href="#install">How to install</a></p>
+      <p class="fineprint">Free and open source (MIT) · macOS 14 or later, Apple silicon and Intel · Windows 10 or later</p>
+      <p class="fineprint">Not notarized or signed yet, so it takes a one-time “Open Anyway” on a Mac or “Run anyway” on Windows. <a href="#install">How to install</a></p>
     </section>
 
     <section class="demo">
@@ -511,7 +517,7 @@
       <div class="section-head">
         <p class="kicker">Shortcuts</p>
         <h2>Everything is a keystroke away.</h2>
-        <p>⌘Space is the default. To use another combination, choose <span class="path">Change Shortcut…</span> from the menu bar icon.</p>
+        <p>⌘Space is the default. To use another combination, choose <span class="path">Change Shortcut…</span> from the menu bar icon. On Windows it's Alt+Space, and Alt or Ctrl does what ⌘ does here.</p>
       </div>
       <dl class="keys">
         <div class="key-row"><dt><kbd>⌘</kbd><kbd>Space</kbd></dt><dd>Open or close Lightswitch</dd></div>
@@ -536,6 +542,7 @@
         <p>Download the app, or build it from source if you prefer. Either way it takes about a minute.</p>
       </div>
       <div class="install">
+        <h3 class="platform">On a Mac</h3>
         <div class="step-card">
           <span class="step-num">1</span>
           <h3>Download and drag</h3>
@@ -567,6 +574,18 @@ cd lightswitch
             <button class="copy" type="button" data-copy="install-cmd">Copy</button>
           </div>
         </div>
+        <h3 class="platform" id="install-windows">On Windows</h3>
+        <div class="step-card">
+          <span class="step-num">1</span>
+          <h3>Download and run</h3>
+          <p>Open <span class="path">LightswitchSetup.exe</span> and click Install. It isn't signed yet, so Windows may show a warning first: click <span class="path">More info</span>, then <span class="path">Run anyway</span>. It needs Windows 10 or later, and no administrator rights.</p>
+          <a class="btn btn-primary btn-small" href="https://github.com/aftab404/lightswitch/releases/download/windows-v1.3.3/LightswitchSetup.exe">Download LightswitchSetup.exe</a>
+        </div>
+        <div class="step-card">
+          <span class="step-num">2</span>
+          <h3>Press Alt+Space</h3>
+          <p>There's no permission to give. If another app has Alt+Space, such as PowerToys Run, the welcome window says so: pick another shortcut there, or turn it off in that app and Lightswitch takes it over. Lightswitch stays in the background, with its icon at the right end of the taskbar.</p>
+        </div>
       </div>
     </section>
 
@@ -590,7 +609,11 @@ cd lightswitch
         </details>
         <details>
           <summary>Can it switch browser tabs?</summary>
-          <p>Yes, in Chrome, Safari, Brave, Arc, Dia (beta), Microsoft Edge, Vivaldi and Chromium. As soon as the panel opens, each browser window is listed as its tabs, current tab first. ⌘Space then Return flips back to the tab you came from, whether you switched tabs with Lightswitch or in the browser itself, and from a tab to the window you were in before it. A tab matches on its title or its address, so <code>jira</code> finds your Jira board even when its title doesn't say Jira, and <code>local3000</code> finds your dev server at localhost:3000. Return makes that tab current, brings its window to the front and switches to the browser. Lightswitch only reads browsers that are already running and never launches one. Dia support hasn't been tried in Dia itself yet, so please report what doesn't work. There, it lists the tabs of the Space each window shows, and flips back between two tabs of one window only if it switched you to or from the other one. Firefox can't be supported: it gives other apps no access to its tabs.</p>
+          <p>Yes, in Chrome, Safari, Brave, Arc, Dia (beta), Microsoft Edge, Vivaldi and Chromium. As soon as the panel opens, each browser window is listed as its tabs, current tab first. ⌘Space then Return flips back to the tab you came from, whether you switched tabs with Lightswitch or in the browser itself, and from a tab to the window you were in before it. A tab matches on its title or its address, so <code>jira</code> finds your Jira board even when its title doesn't say Jira, and <code>local3000</code> finds your dev server at localhost:3000. Return makes that tab current, brings its window to the front and switches to the browser. Lightswitch only reads browsers that are already running and never launches one. Dia support hasn't been tried in Dia itself yet, so please report what doesn't work. There, it lists the tabs of the Space each window shows, and flips back between two tabs of one window only if it switched you to or from the other one. Firefox can't be supported on a Mac: it gives other apps no access to its tabs. On Windows, tabs are found in Chrome, Edge, Brave and Firefox, by title only.</p>
+        </details>
+        <details>
+          <summary>What's different on Windows?</summary>
+          <p>The search, pins and flipping back work the same way. The shortcut is Alt+Space, and in the panel Alt or Ctrl does what ⌘ does: hold Alt and press Space, then J to move down or 2 to go to the second row. Alt+H minimizes all of an app's windows, since Windows can't hide an app, and Alt+Q closes them all. The Windows version is new, so please report what doesn't work.</p>
         </details>
         <details>
           <summary>Can I pin the windows I keep switching between?</summary>
@@ -622,7 +645,7 @@ cd lightswitch
         </details>
         <details>
           <summary>How do I update?</summary>
-          <p>Choose <span class="path">Check for Updates…</span> from the menu bar icon. Lightswitch then asks GitHub for its latest release: the only time it goes online, and never on its own. If there's a newer version, <span class="path">Download</span> gets it. Quit Lightswitch, open the disk image and drag Lightswitch into Applications, replacing the old copy. As with the first install, confirm the new version with Open Anyway, then allow access again in the welcome window.</p>
+          <p>Choose <span class="path">Check for Updates…</span> from the menu bar icon. Lightswitch then asks GitHub for its latest release: the only time it goes online, and never on its own. If there's a newer version, <span class="path">Download</span> gets it. Quit Lightswitch, open the disk image and drag Lightswitch into Applications, replacing the old copy. As with the first install, confirm the new version with Open Anyway, then allow access again in the welcome window. On Windows, choose it from the icon in the taskbar's corner and run the installer it downloads: it replaces the old version and keeps your settings and pins.</p>
         </details>
         <details>
           <summary>Why do I have to allow access again after updating?</summary>
@@ -640,6 +663,7 @@ cd lightswitch
       <h2>Go on, flip it.</h2>
       <div class="cta">
         <a class="btn btn-primary" href="https://github.com/aftab404/lightswitch/releases/latest/download/Lightswitch.dmg">Download for Mac</a>
+        <a class="btn btn-primary" href="https://github.com/aftab404/lightswitch/releases/download/windows-v1.3.3/LightswitchSetup.exe">Download for Windows</a>
         <a class="btn btn-secondary" href="#install">Install guide</a>
       </div>
     </section>
@@ -648,7 +672,7 @@ cd lightswitch
 
 <footer>
   <div class="wrap">
-    <span>Lightswitch, a tiny window switcher for macOS. MIT licensed.</span>
+    <span>Lightswitch, a tiny window switcher for macOS and Windows. MIT licensed.</span>
     <span>Made by <a href="https://github.com/aftab404">aftab404</a> · <a href="https://github.com/aftab404/lightswitch">Source on GitHub</a></span>
   </div>
 </footer>
