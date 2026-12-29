@@ -34,6 +34,10 @@ tail -1 /tmp/check.txt
 convert ../icon/AppIcon-1024.png -gravity center -crop 840x840+0+0 +repage -resize 256x256 \
     -define icon:auto-resize=256,128,64,48,40,32,24,20,16 "$OUT/app.ico"
 
+# The picture beside the installer's text, twice its size for sharp screens.
+convert -size 328x628 gradient:'#3b3f5c-#14131f' \( ../icon/AppIcon-1024.png -resize 250x250 \) -gravity center -geometry +0-60 -composite \
+    -alpha off -type TrueColor "BMP3:$OUT/installer.bmp"
+
 JOBS=()
 for SOURCE in src/*.cpp; do
     x86_64-w64-mingw32-g++-posix "${FLAGS[@]}" -c "$SOURCE" -o "/tmp/$(basename "$SOURCE" .cpp).o" & JOBS+=($!)

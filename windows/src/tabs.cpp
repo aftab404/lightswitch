@@ -18,10 +18,10 @@ static constexpr DWORD timeout = 2000;
 
 using Element = Com<IUIAutomationElement>;
 
-bool isBrowser(const std::wstring& app) {
+bool isBrowser(const Window& window) {
     // Vivaldi isn't here: its tab strip is a web page itself.
-    for (const wchar_t* program : {L"\\chrome.exe", L"\\msedge.exe", L"\\brave.exe", L"\\firefox.exe"}) if (app.ends_with(program)) return true;
-    return app.starts_with(L"Mozilla.Firefox"); // from the Store
+    for (const wchar_t* program : {L"\\chrome.exe", L"\\msedge.exe", L"\\brave.exe", L"\\firefox.exe"}) if (window.program.ends_with(program)) return true;
+    return false;
 }
 
 // MARK: Reading
@@ -57,7 +57,7 @@ struct Client {
         request(details, {UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_AutomationIdPropertyId, UIA_NamePropertyId,
                           UIA_RuntimeIdPropertyId, UIA_SelectionItemIsSelectedPropertyId});
     }
-    bool isReady() const { return isTab && isButton && details && handles; }
+    bool isReady() const { return everything && details && handles; }
 };
 
 /// Only used on background threads, which all share one COM apartment.
@@ -66,13 +66,19 @@ static Client& client() {
     return client;
 }
 
-static std::wstring text(IUIAutomationElement* element, HRESULT (STDMETHODCALLTYPE IUIAutomationElement::*property)(BSTR*)) {
-    BSTR value = nullptr;
-    (element->*property)(&value);
-    std::wstring result = value ? value : L"";
-    SysFreeString(value);
-    return result;
-}
+/// A property as it was when the element was found, out of the ones in `details` or `handles`.
+struct Property : VARIANT {
+    Property(IUIAutomationElement* element, PROPERTYID id) {
+        VariantInit(this);
+        element->GetCachedPropertyValueEx(id, TRUE, this);
+    }
+    Property(const Property&) = delete;
+    ~Property() { VariantClear(this); }
+
+    std::wstring text() const { return vt == VT_BSTR && bstrVal ? bstrVal : L""; }
+    long number() const { return vt == VT_I4 ? lVal : 0; }
+    bool isTrue() const { return vt == VT_BOOL && boolVal; }
+};
 
 static std::vector<Element> listed(IUIAutomationElementArray* array) {
     std::vector<Element> elements;
@@ -90,6 +96,13 @@ static std::vector<Element> find(IUIAutomationElement* in, TreeScope scope, cons
     Com<IUIAutomationElementArray> found;
     in->FindAllBuildCache(scope, condition.p, request.p, found.put());
     return listed(found.p);
+}
+
+/// Everything of one type in `in`. Windows is asked to pick them out, but Wine can't, so that's checked here too.
+static std::vector<Element> findType(IUIAutomationElement* in, CONTROLTYPEID type, const Com<IUIAutomationCondition>& condition) {
+    std::vector<Element> found = find(in, TreeScope_Descendants, condition ? condition : client().everything, client().details);
+    std::erase_if(found, [&](const Element& element) { return Property(element.p, UIA_ControlTypePropertyId).number() != type; });
+    return found;
 }
 
 /// Where a browser's tabs are, by the names of Chrome's, Brave's and Edge's own classes or Firefox's ID.
@@ -116,15 +129,12 @@ static std::vector<Element> findStrips(HWND hwnd) {
             for (const Element& child : find(parent.p, TreeScope_Children, client().everything, client().handles)) {
                 if (GetTickCount64() - start > timeout) return strips;
                 // A window in the window: the page.
-                UIA_HWND handle = nullptr;
+                if (Property(child.p, UIA_NativeWindowHandlePropertyId).number()) continue;
                 Element known;
-                if (FAILED(child->get_CachedNativeWindowHandle(&handle)) || handle) continue;
                 if (FAILED(child->BuildUpdatedCache(client().details.p, known.put())) || !known) continue;
-                const std::wstring className = text(known.p, &IUIAutomationElement::get_CachedClassName);
-                CONTROLTYPEID type = 0;
-                known->get_CachedControlType(&type);
-                if (isStrip(className, text(known.p, &IUIAutomationElement::get_CachedAutomationId))) strips.push_back(known);
-                else if (!isOffLimits(className, type)) next.push_back(known);
+                const std::wstring className = Property(known.p, UIA_ClassNamePropertyId).text();
+                if (isStrip(className, Property(known.p, UIA_AutomationIdPropertyId).text())) strips.push_back(known);
+                else if (!isOffLimits(className, CONTROLTYPEID(Property(known.p, UIA_ControlTypePropertyId).number()))) next.push_back(known);
             }
         }
         level = std::move(next);
@@ -133,10 +143,9 @@ static std::vector<Element> findStrips(HWND hwnd) {
 }
 
 static std::wstring idOf(IUIAutomationElement* element) {
-    VARIANT value;
-    VariantInit(&value);
+    const Property value(element, UIA_RuntimeIdPropertyId);
     std::wstring id;
-    if (SUCCEEDED(element->GetCachedPropertyValue(UIA_RuntimeIdPropertyId, &value)) && value.vt == (VT_I4 | VT_ARRAY)) {
+    if (value.vt == (VT_I4 | VT_ARRAY)) {
         LONG last = -1;
         SafeArrayGetUBound(value.parray, 1, &last);
         for (LONG i = 0; i <= last; i++) {
@@ -145,7 +154,6 @@ static std::wstring idOf(IUIAutomationElement* element) {
             id += (i ? L"." : L"") + std::to_wstring(part);
         }
     }
-    VariantClear(&value);
     return id;
 }
 
@@ -169,7 +177,7 @@ static std::vector<Found> read(const Window& window) {
     std::vector<Element> elements;
     auto readStrips = [&] {
         for (const Element& strip : strips)
-            for (Element& tab : find(strip.p, TreeScope_Descendants, client().isTab, client().details)) elements.push_back(std::move(tab));
+            for (Element& tab : findType(strip.p, UIA_TabItemControlTypeId, client().isTab)) elements.push_back(std::move(tab));
     };
     readStrips();
     if (elements.empty()) {
@@ -190,13 +198,9 @@ static std::vector<Found> read(const Window& window) {
         if (tab->id.empty() || !seen.insert(tab->id).second) continue; // a strip inside another one
         tab->app = window.app, tab->browserName = window.appName, tab->pid = window.pid, tab->hwnd = window.hwnd;
         tab->index = int(tabs.size());
-        tab->title = titleWithoutTabState(text(element.p, &IUIAutomationElement::get_CachedName));
+        tab->title = titleWithoutTabState(Property(element.p, UIA_NamePropertyId).text());
         if (tab->title.empty()) tab->title = L"Untitled";
-        VARIANT value;
-        VariantInit(&value);
-        element->GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId, &value);
-        if (value.vt == VT_BOOL && value.boolVal) selected.push_back(tab);
-        VariantClear(&value);
+        if (Property(element.p, UIA_SelectionItemIsSelectedPropertyId).isTrue()) selected.push_back(tab);
         tab->prepare();
         tabs.push_back(tab);
         all.push_back(tab);
@@ -222,7 +226,7 @@ std::set<std::wstring> refresh(const std::vector<Window>& windows) {
     static std::set<std::wstring> reading;
     if (!settings::searchesTabs()) return {};
     std::map<std::wstring, std::vector<Window>> browsers;
-    for (const Window& window : windows) if (isBrowser(window.app)) browsers[window.app].push_back(window);
+    for (const Window& window : windows) if (isBrowser(window)) browsers[window.app].push_back(window);
     for (const auto& [app, its] : browsers) {
         if (!reading.insert(app).second) continue;
         inBackground([app, its] {
@@ -272,7 +276,7 @@ void select(const Tab& tab, std::function<void(bool)> done) {
 /// Presses the tab's close button if it shows one. Narrow tabs don't unless they're the current one, and pinned ones never do.
 static bool pressClose(const Element& tab) {
     if (!tab) return false;
-    for (const Element& button : find(tab.p, TreeScope_Descendants, client().isButton, client().details)) {
+    for (const Element& button : findType(tab.p, UIA_ButtonControlTypeId, client().isButton)) {
         // Hidden buttons are still in the raw tree, and pressing one says it worked.
         BOOL isOffscreen = TRUE;
         RECT frame = {};

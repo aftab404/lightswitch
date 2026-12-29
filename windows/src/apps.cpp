@@ -11,12 +11,12 @@
 namespace apps {
 std::function<void()> onUpdate = [] {}, onIcon = [] {};
 
-/// An app in the Start menu's list, and how its key was found.
+/// An app in the Start menu's list, and what its key is.
 struct Entry {
     AppPtr app;
+    /// Whether that's its program. Not for one that starts a program with arguments: a web app, a profile of a browser, a
+    /// prompt set up for something.
     bool hasProgram = false;
-    /// A shortcut that starts its program with arguments: a web app, a profile of a browser, a prompt set up for something.
-    bool hasArguments = false;
 };
 static std::vector<Entry> all;
 static std::map<std::wstring, AppPtr> byKey;
@@ -90,8 +90,7 @@ static std::vector<Entry> read() {
         if (!isApp(name, id, target)) continue;
 
         Entry entry;
-        entry.hasArguments = !textOf(details.p, L"System.Link.Arguments").empty();
-        entry.hasProgram = lowered(target).ends_with(L".exe") && !entry.hasArguments;
+        entry.hasProgram = lowered(target).ends_with(L".exe") && textOf(details.p, L"System.Link.Arguments").empty();
         auto app = std::make_shared<App>();
         app->key = entry.hasProgram ? lowered(target) : id;
         app->launchID = id;
@@ -151,8 +150,11 @@ std::vector<AppPtr> launchable(const std::vector<Window>& windows) {
     return result;
 }
 
-bool isWebApp(const std::wstring& id) {
-    return std::any_of(all.begin(), all.end(), [&](const Entry& entry) { return entry.hasArguments && entry.app->launchID == id; });
+std::wstring keyOf(const std::wstring& id, const std::wstring& program) {
+    for (const Entry& entry : all) if (!id.empty() && entry.app->launchID == id) return entry.app->key;
+    // File Explorer's entry doesn't say which program it is.
+    const std::wstring explorer = L"Microsoft.Windows.Explorer";
+    return program.ends_with(L"\\explorer.exe") && byKey.count(explorer) ? explorer : L"";
 }
 
 // MARK: Names
@@ -239,6 +241,8 @@ static Icon pixelsOf(HICON source, int size) {
 }
 
 static Icon readIcon(const std::wstring& source, int size) {
+    static std::mutex reading; // one at a time: several at once can come back black
+    std::lock_guard guard(reading);
     Com<IShellItemImageFactory> images;
     HBITMAP bitmap = nullptr;
     if (SUCCEEDED(SHCreateItemFromParsingName(source.c_str(), nullptr, IID_IShellItemImageFactory, images.putVoid()))

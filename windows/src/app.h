@@ -62,8 +62,9 @@ void refreshIfStale();
 extern std::function<void()> onUpdate;
 /// The apps that have no window listed already.
 std::vector<AppPtr> launchable(const std::vector<Window>& windows);
-/// Whether `id` is an app that a browser or the like made from a web page. It counts as an app of its own.
-bool isWebApp(const std::wstring& id);
+/// The key of the app that has `id`, the ID a window gives itself, in the Start menu's list, or nothing. This is what tells
+/// apart apps that share a program, like the ones a browser makes from web pages.
+std::wstring keyOf(const std::wstring& id, const std::wstring& program);
 /// The Start menu's name for an app, or else the one its program file gives.
 std::wstring name(const std::wstring& key, const std::wstring& path);
 void open(const App& app);
@@ -94,7 +95,7 @@ void closed(const Tab& tab);
 }
 
 namespace tabs {
-bool isBrowser(const std::wstring& app);
+bool isBrowser(const Window& window);
 /// Starts reading the tabs of the browsers among `windows`, unless a read of one is still going. Returns the ones being
 /// read, each of which will call `onUpdate`, with nothing if its tabs couldn't be read.
 std::set<std::wstring> refresh(const std::vector<Window>& windows);

@@ -48,6 +48,8 @@ struct Window {
     uintptr_t hwnd = 0;
     uint32_t pid = 0;
     std::wstring app, appName, title;
+    /// The path of the program that shows it, in lower case. A web app's windows are its browser's.
+    std::wstring program;
     bool isMinimized = false;
     /// The window you're in, and the one you were in before it, which the switcher preselects.
     bool isCurrent = false, isPrevious = false;

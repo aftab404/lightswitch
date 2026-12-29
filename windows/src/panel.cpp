@@ -197,7 +197,7 @@ static void setColor(Color color) { brush->SetColor(&color); }
 static void draw(IDWriteTextLayout* text, float x, float y, Color color) {
     if (!text) return;
     setColor(color);
-    target->DrawTextLayout({x, y}, text, brush.p, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    target->DrawTextLayout({x, y}, text, brush.p, D2D1_DRAW_TEXT_OPTIONS(D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT));
 }
 
 static void fill(float x, float y, float width, float height, float radius, Color color) {

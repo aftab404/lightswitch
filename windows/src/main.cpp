@@ -417,5 +417,5 @@ int WINAPI wWinMain(HINSTANCE its, HINSTANCE, LPWSTR arguments, int) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
-    return 0;
+    ExitProcess(0); // without taking down what background threads may still be using
 }

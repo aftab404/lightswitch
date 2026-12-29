@@ -84,22 +84,21 @@ static void setApp(Window& window) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     window.pid = pid;
-    std::wstring path;
+    std::wstring path; // as it's written
     if (HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
         path = pathOf(process);
         window.app = storeAppOf(process);
         CloseHandle(process);
     }
+    window.program = path;
+    CharLowerBuffW(window.program.data(), DWORD(window.program.size()));
     const std::wstring id = appIDOf(hwnd);
     wchar_t name[64] = {};
     GetClassNameW(hwnd, name, 64);
     // One Windows process holds the frames of all Store apps. The frame has the ID of the app inside it.
     if (wcscmp(name, L"ApplicationFrameWindow") == 0 && !id.empty()) window.app = id;
-    else if (window.app.empty() && !id.empty() && apps::isWebApp(id)) window.app = id;
-    if (window.app.empty()) {
-        window.app = path.empty() ? L"process " + std::to_wstring(pid) : path;
-        CharLowerBuffW(window.app.data(), DWORD(window.app.size()));
-    }
+    else if (window.app.empty()) window.app = apps::keyOf(id, window.program);
+    if (window.app.empty()) window.app = window.program.empty() ? L"process " + std::to_wstring(pid) : window.program;
     window.appName = apps::name(window.app, path);
 }
 
@@ -131,7 +130,7 @@ static void recordVisit() {
     window.hwnd = uintptr_t(hwnd);
     setApp(window);
     VisitHistory::Visit visit{window.hwnd, {}};
-    const bool isBrowser = tabs::isBrowser(window.app);
+    const bool isBrowser = tabs::isBrowser(window);
     if (isBrowser) visit.tab = VisitedTab{titleOf(hwnd), L""};
     if (isBrowser && visit.tab->title.empty()) visit.tab.reset();
     history.record(std::move(visit));

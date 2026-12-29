@@ -95,8 +95,7 @@ static void updateWelcome() {
     // A tick for what's done, like the numbers on the Mac.
     setText(welcome, shortcutHeading, (isReady ? L"\u2713  Your shortcut: " : L"1.  Your shortcut: ") + name);
     setText(welcome, shortcutText, isReady ? L"Press it anywhere to open Lightswitch."
-        : L"Another app has " + name + L". PowerToys Run and Copilot use it, for example. Choose another here, or turn it off "
-          L"there: Lightswitch takes it over as soon as it's free.");
+        : L"Another app has it, maybe PowerToys Run or Copilot. Choose another, or turn it off there and Lightswitch takes it over.");
     setText(welcome, tryHeading, hasOpenedSwitcher ? L"\u2713  Try it" : L"3.  Try it");
     setText(welcome, tryText, hasOpenedSwitcher ? L"That's it. Tab or the arrow keys pick a row, Enter takes you there and Esc closes the panel."
         : isReady ? L"Press " + name + L" and type a few letters of a window, tab or app."
@@ -114,7 +113,7 @@ static void layOutWelcome(HWND window) {
     icon = HICON(LoadImageW(instance, MAKEINTRESOURCEW(appIconID), IMAGE_ICON, iconPixels, iconPixels, 0));
     SendDlgItemMessageW(window, iconItem, STM_SETICON, WPARAM(icon), 0);
     place(window, titleItem, fonts.title, 108, 24, right - 108, 34);
-    place(window, subtitleItem, fonts.text, 108, 60, right - 108, 40);
+    place(window, subtitleItem, fonts.text, 108, 60, right - 108, 48);
     place(window, topLine, nullptr, 0, 112, welcomeWidth, 1);
     place(window, shortcutHeading, fonts.heading, left, 128, right - left, 22);
     place(window, shortcutText, fonts.text, inner, 152, 300, 58);
@@ -175,8 +174,8 @@ void show() {
         control(welcome, L"BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX, startupSwitch);
         control(welcome, L"BUTTON", WS_TABSTOP | BS_DEFPUSHBUTTON, doneButton);
         setText(welcome, titleItem, isFirst ? L"Welcome to Lightswitch" : L"Lightswitch Setup");
-        setText(welcome, subtitleItem, L"Jump to any window, browser tab or app by typing a few letters of it. It stays in the background, "
-                                       L"with its icon at the right end of the taskbar.");
+        setText(welcome, subtitleItem, L"Jump to any window, browser tab or app by typing a few letters of it. Its icon is at the right end "
+                                       L"of the taskbar.");
         setText(welcome, changeButton, L"&Change Shortcut\u2026");
         setText(welcome, tabsHeading, L"2.  Browser tabs");
         setText(welcome, tabsSwitch, L"&Search the tabs of Chrome, Edge, Brave and Firefox");

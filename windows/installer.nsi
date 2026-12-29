@@ -7,6 +7,7 @@ ManifestDPIAware true
 ManifestSupportedOS Win10
 RequestExecutionLevel user
 
+!include LogicLib.nsh
 !include MUI2.nsh
 !include WinVer.nsh
 
@@ -29,6 +30,8 @@ VIAddVersionKey LegalCopyright "(c) 2026 Aftab Khan. MIT License."
 
 !define MUI_ICON "${OUT}/app.ico"
 !define MUI_UNICON "${OUT}/app.ico"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "${OUT}/installer.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "${OUT}/installer.bmp"
 !define MUI_WELCOMEPAGE_TITLE "Lightswitch ${VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "Jump to any window, browser tab or app by typing a few letters of it.$\r$\n$\r$\nLightswitch installs for you only, needs no administrator rights and replaces an earlier version, keeping your settings and pins. It's free and open source under the MIT License.$\r$\n$\r$\nClick Install to start."
 !define MUI_FINISHPAGE_TITLE "Lightswitch is installed"
@@ -44,9 +47,10 @@ VIAddVersionKey LegalCopyright "(c) 2026 Aftab Khan. MIT License."
 
 ; Asks a running Lightswitch to quit and waits for that. If it doesn't, it's ended: its settings are saved as they change.
 !macro QuitLightswitch
-    IfFileExists "$INSTDIR\Lightswitch.exe" 0 +3
-    ExecWait '"$INSTDIR\Lightswitch.exe" --quit'
-    nsExec::Exec 'taskkill /F /IM Lightswitch.exe /FI "USERNAME eq $%USERNAME%"'
+    ${If} ${FileExists} "$INSTDIR\Lightswitch.exe"
+        ExecWait '"$INSTDIR\Lightswitch.exe" --quit'
+    ${EndIf}
+    nsExec::Exec 'taskkill /F /IM Lightswitch.exe'
     Pop $0
     Sleep 200
 !macroend
