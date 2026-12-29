@@ -31,7 +31,8 @@ A change to the search or the ranking belongs in both apps.
 
 ## What's different from the Mac
 
-- The shortcut is Alt+Space, and Ctrl does what ⌘ does in the panel. The numbers work with Alt too: hold Alt and press Space, then 2.
+- The shortcut is Alt+Space, and in the panel both Alt and Ctrl do what ⌘ does: hold Alt and press Space, then J to move down or 2 to
+  go to the second row. Tab moves too, but not with Alt, since Windows has Alt+Tab.
 - Tabs are listed for Chrome, Edge, Brave and Firefox, by title only: Windows doesn't let other programs read their addresses.
   Vivaldi's windows are listed without their tabs, which are part of a web page there.
   A pinned tab is found again by its title after the browser restarts.

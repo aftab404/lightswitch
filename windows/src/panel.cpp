@@ -35,6 +35,7 @@ static float scroll;
 static int scrolledSelection = -1, scrolledList = -1;
 static std::wstring announced;
 static HWND before; // the window you were in
+static DWORD shownAt;
 
 static Com<ID2D1Factory> d2d;
 static Com<IDWriteFactory> dwrite;
@@ -581,19 +582,23 @@ static bool handleKey(UINT key, UINT held, bool isRepeat) {
     case VK_RETURN: if (!isRepeat) model->confirm(); return true;
     case VK_ESCAPE: if (!isRepeat) model->cancel(); return true;
     }
-    if ((held == MOD_CONTROL || held == MOD_ALT) && key >= '1' && key <= '9') {
+    if (held == MOD_CONTROL && key == 'A') return SendMessageW(field, EM_SETSEL, 0, -1), invalidate(), true;
+    if (held == MOD_CONTROL && key == VK_BACK) return deleteWord(), true;
+    // Either one: the thumb is on Alt already, and Ctrl is what other apps use. Not both, which is how AltGr types "@".
+    if (held != MOD_CONTROL && held != MOD_ALT) return false;
+    if (key >= '1' && key <= '9') {
         if (!isRepeat) model->pick(int(key - '0'));
         return true;
     }
-    if (held != MOD_CONTROL) return false;
     switch (key) {
     case 'J': model->move(1); return true;
     case 'K': model->move(-1); return true;
-    case 'A': SendMessageW(field, EM_SETSEL, 0, -1); invalidate(); return true;
-    case VK_BACK: deleteWord(); return true;
     case 'P': case 'W': case 'M': case 'H': case 'Q': break;
     default: return false;
     }
+    // Someone who starts typing "word" before letting go of Alt+Space mustn't close a window.
+    // Going by when the key was pressed, which can be a while before it gets here.
+    if (held == MOD_ALT && LONG(DWORD(GetMessageTime()) - shownAt) < 400) return false;
     // Holding the keys down doesn't go on to close or pin whatever's selected next.
     if (isRepeat) return true;
     if (key == 'P') model->togglePin();
@@ -837,6 +842,7 @@ void show() {
     MoveWindow(field, pixels(layout::margin + layout::searchLeft), pixels(layout::margin + 12), pixels(layout::searchRight - layout::searchLeft), pixels(32), FALSE);
 
     isShown = caretIsOn = true;
+    shownAt = GetTickCount();
     isFaded = showsNumbers = false;
     scrolledList = -1;
     announced.clear();
