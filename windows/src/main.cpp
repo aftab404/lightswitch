@@ -98,24 +98,28 @@ static void recordCurrentTab() {
     if (TabPtr tab = model.currentTab()) windows::visited(*tab);
 }
 
+/// Once, whichever comes first: the tab or the time limit.
+static void finishSwitching() {
+    KillTimer(mainWindow, tabTimer);
+    if (auto finish = std::exchange(finishTab, nullptr)) finish();
+}
+
 static void switchTo(const Tab& tab) {
     recordCurrentTab();
     const HWND hwnd = HWND(tab.hwnd);
     // The panel goes at once, but stays the active window until the tab is there, so the one shown before doesn't flash up.
     panel::fadeOut();
     finishTab = [hwnd] {
-        KillTimer(mainWindow, tabTimer);
-        finishTab = nullptr;
         windows::focus(hwnd);
         panel::hide(false);
     };
-    if (tab.active || IsIconic(hwnd)) finishTab();
+    if (tab.active || IsIconic(hwnd)) finishSwitching();
     else SetTimer(mainWindow, tabTimer, 400, nullptr);
     if (tab.active) return;
     tabs::select(tab, [tab](bool selected) {
         if (selected) windows::visited(tab);
         else beep();
-        if (finishTab) finishTab();
+        finishSwitching();
     });
 }
 
@@ -324,7 +328,7 @@ static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM
     case WM_TIMER:
         if (wParam == holdTimer) showHeldWindows();
         if (wParam == watchTimer) watchWindows();
-        if (wParam == tabTimer && finishTab) finishTab();
+        if (wParam == tabTimer) finishSwitching();
         if (wParam == shortcutTimer && registerShortcut()) {
             KillTimer(hwnd, shortcutTimer);
             setup::refresh();

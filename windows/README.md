@@ -33,6 +33,7 @@ A change to the search or the ranking belongs in both apps.
 
 - The shortcut is Alt+Space, and Ctrl does what ⌘ does in the panel. The numbers work with Alt too: hold Alt and press Space, then 2.
 - Tabs are listed for Chrome, Edge, Brave and Firefox, by title only: Windows doesn't let other programs read their addresses.
+  Vivaldi's windows are listed without their tabs, which are part of a web page there.
   A pinned tab is found again by its title after the browser restarts.
 - Ctrl+H minimizes all of an app's windows, since Windows can't hide an app, and Ctrl+Q closes them all.
 - Apps come from the Start menu. One that runs without a window, such as in the taskbar's corner, is listed under Applications.
