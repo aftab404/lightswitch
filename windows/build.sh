@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 if [[ "${1:-}" != "inside" ]]; then
-    VERSION=$(sed -n '/CFBundleShortVersionString/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' ../Info.plist) # the Mac app's
+    VERSION=$(< VERSION) # the Mac app has its own, in Info.plist
     mkdir -p ../build/windows
     docker build -q -t lightswitch-windows - < Dockerfile > /dev/null
     # It sees the source, the icon and the build folder, nothing else.

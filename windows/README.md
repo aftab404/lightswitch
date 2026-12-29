@@ -9,8 +9,8 @@ nothing to install beside it. It needs Windows 10 (version 1607) or later on x64
 ./build.sh
 ```
 
-This checks the search and the list's logic, then builds `../build/LightswitchSetup.exe` with the version from the Mac app's
-`Info.plist`. It needs Docker, and no Windows: the compiler (mingw-w64) and the installer's (NSIS) are Debian packages in a
+This checks the search and the list's logic, then builds `../build/LightswitchSetup.exe` with the version in `VERSION`, which is
+Windows' own: the Mac app has another one. It needs Docker, and no Windows: the compiler (mingw-w64) and the installer's (NSIS) are Debian packages in a
 container that sees only this folder, `icon/` and `build/`.
 
 `./build.sh demo` builds `../build/windows/LightswitchDemo.exe` instead. Started with `--show`, its panel lists made-up windows,
@@ -42,6 +42,14 @@ A change to the search or the ranking belongs in both apps.
 
 ## Releasing
 
-Both apps and the site use GitHub's *latest* release. So put `LightswitchSetup.exe` into the same release as `Lightswitch.dmg`; a
-release of its own marked latest would break the Mac app's update check and the site's download link. Check for Updates on Windows
-only offers a release that has a `LightswitchSetup.exe`.
+Windows and the Mac have their own version numbers and releases, so a change to one doesn't offer the other an update.
+
+1. Raise the number in `VERSION`, commit, run `./build.sh` and try the installer.
+2. Publish a release tagged `windows-v` and the number, such as `windows-v1.4`, with `LightswitchSetup.exe` in it, and **not as the
+   latest one**. The Mac app's update check and the site's download link use GitHub's latest release, so it has to stay a Mac one:
+
+   ```bash
+   gh release create windows-v1.4 ../build/LightswitchSetup.exe --latest=false --title "Lightswitch 1.4 for Windows"
+   ```
+
+Check for Updates on Windows offers the newest release with such a tag. It skips betas (`--prerelease`).

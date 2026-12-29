@@ -255,14 +255,15 @@ std::wstring titleWithoutApp(std::wstring title, const std::wstring& appName);
 /// so this only knows the English ones; in other languages they stay on.
 std::wstring titleWithoutTabState(std::wstring name);
 
-/// "v1.10.2" is newer than "1.9". Empty if there's no version in `text`.
+/// "1.10.2" is newer than "1.9". Empty if there's no version in `text`.
 std::vector<int> parseVersion(std::string_view text);
 bool isNewer(const std::vector<int>& a, const std::vector<int>& b);
 
-/// GitHub's answer about the latest release.
 struct Release {
-    std::vector<int> version;
-    /// Whether it has a LightswitchSetup.exe. Releases can be for the Mac only.
-    bool hasInstaller = false;
+    std::vector<int> version; // none if there's no release
+    /// Like "windows-v1.4".
+    std::string tag;
 };
-Release parseRelease(std::string_view json);
+/// The newest release for Windows in GitHub's list of them. The Mac's are in there too, with tags like "v1.4", and betas,
+/// which are never offered.
+Release newestRelease(std::string_view json);

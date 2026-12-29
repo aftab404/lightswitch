@@ -90,14 +90,14 @@ struct Answer {
 
 /// The only network request Lightswitch makes, and only when the user chooses the menu item. It says which version is asking,
 /// which GitHub wants, and nothing else.
-static Answer latestRelease() {
+static Answer releases() {
     Answer answer;
     Handle session{WinHttpOpen(L"Lightswitch/" LIGHTSWITCH_VERSION_W, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0)};
     if (!session) return answer;
     WinHttpSetTimeouts(session, 10'000, 10'000, 10'000, 10'000);
     Handle connection{WinHttpConnect(session, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0)};
     if (!connection) return answer;
-    Handle request{WinHttpOpenRequest(connection, L"GET", L"/repos/aftab404/lightswitch/releases/latest", nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE)};
+    Handle request{WinHttpOpenRequest(connection, L"GET", L"/repos/aftab404/lightswitch/releases?per_page=100", nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE)};
     if (!request) return answer;
     const wchar_t* headers = L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28";
     if (!WinHttpSendRequest(request, headers, DWORD(-1), nullptr, 0, 0, 0) || !WinHttpReceiveResponse(request, nullptr)) return answer;
@@ -114,24 +114,24 @@ static Answer latestRelease() {
 }
 
 static void showResult(const Answer& answer) {
-    const std::wstring releases = project + L"/releases";
-    const Release release = parseRelease(answer.text);
+    const std::wstring page = project + L"/releases";
+    const Release release = newestRelease(answer.text);
     if (answer.status == 0) {
         ask(L"Couldn't check for updates", L"Lightswitch couldn't reach GitHub. Check your internet connection and try again.", {L"OK"});
-    } else if (answer.status != 200 || release.version.empty()) {
+    } else if (answer.status != 200 || !answer.text.starts_with("[")) {
         const std::wstring reason = answer.status == 403 || answer.status == 429
             ? L"GitHub only answers so many update checks from one network each hour, and that limit has been reached. Try again later, or look for a newer version on GitHub."
             : L"GitHub's answer couldn't be read. You can look for a newer version there instead.";
-        if (ask(L"Couldn't check for updates", reason, {L"OK", L"View Releases"}) == 1) openLink(releases);
-    } else if (release.hasInstaller && isNewer(release.version, parseVersion(LIGHTSWITCH_VERSION))) {
+        if (ask(L"Couldn't check for updates", reason, {L"OK", L"View Releases"}) == 1) openLink(page);
+    } else if (isNewer(release.version, parseVersion(LIGHTSWITCH_VERSION))) {
         std::wstring version;
         for (int number : release.version) version += (version.empty() ? L"" : L".") + std::to_wstring(number);
         const int pressed = ask(L"Lightswitch " + version + L" is available", L"You have " LIGHTSWITCH_VERSION_W L". Run the downloaded LightswitchSetup.exe to "
             L"update. It keeps your settings and pins.", {L"Download", L"View Release", L"Later"});
-        if (pressed == 0) openLink(releases + L"/latest/download/LightswitchSetup.exe");
-        if (pressed == 1) openLink(releases + L"/latest");
+        const std::wstring tag(release.tag.begin(), release.tag.end());
+        if (pressed == 0) openLink(page + L"/download/" + tag + L"/LightswitchSetup.exe");
+        if (pressed == 1) openLink(page + L"/tag/" + tag);
     } else {
-        // The latest release can be for the Mac only.
         ask(L"You're up to date", L"Lightswitch " LIGHTSWITCH_VERSION_W L" is the latest version for Windows.", {L"OK"});
     }
 }
@@ -141,7 +141,7 @@ void checkForUpdates() {
     if (isChecking) return;
     isChecking = true;
     inBackground([] {
-        const Answer answer = latestRelease();
+        const Answer answer = releases();
         onMain([answer] {
             isChecking = false;
             showResult(answer);

@@ -4,7 +4,7 @@
 #include <windows.h>
 #include <functional>
 
-#define LIGHTSWITCH_VERSION_W L"" LIGHTSWITCH_VERSION // from build.sh, which takes it from the Mac app's Info.plist
+#define LIGHTSWITCH_VERSION_W L"" LIGHTSWITCH_VERSION // from build.sh, which takes it from the VERSION file
 
 constexpr int appIconID = 1;
 extern HINSTANCE instance;

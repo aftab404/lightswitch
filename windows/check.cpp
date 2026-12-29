@@ -251,10 +251,18 @@ static void checkTitles() {
     check("a tab's state goes from its name", titleWithoutTabState(L"Inbox - mail - Pinned - Audio playing - Memory usage - 175MB") == L"Inbox - mail"
         && titleWithoutTabState(L"Docs - Part of group Work - Inactive tab - 90.5MB freed up") == L"Docs" && titleWithoutTabState(L"Files - 3 GB") == L"Files - 3 GB");
     check("versions", isNewer(parseVersion("v1.10"), parseVersion("1.9.4")) && !isNewer(parseVersion("1.3"), parseVersion("1.3.0")) && parseVersion("beta").empty());
-    const Release mac = parseRelease(R"({"tag_name": "v1.4", "assets": [{"name": "Lightswitch.dmg"}], "body": "\"name\": \"LightswitchSetup.exe\""})");
-    check("a release for the Mac only has no installer", mac.version == std::vector{1, 4} && !mac.hasInstaller);
-    check("one with it does", parseRelease(R"({"tag_name":"v2.0","assets":[{"name":"Lightswitch.dmg"},{"name":"LightswitchSetup.exe"}]})").hasInstaller);
-    check("an answer that isn't one", parseRelease("<html>").version.empty());
+    auto release = [](std::string tag, std::string file, std::string more = "", std::string beta = "false") {
+        return R"({"tag_name": ")" + tag + R"(", "author": {"name": "x"}, "draft": false, "prerelease": )" + beta + R"(, "assets": [{"name": ")" + file
+            + R"(", "uploader": {"id": 1}}], "body": ")" + more + "\"}";
+    };
+    const std::string exe = "LightswitchSetup.exe", mac = release("v2.0", "Lightswitch.dmg"), old = release("windows-v1.9", exe);
+    auto newest = [](std::string list) { return newestRelease("[" + list + "]").tag; };
+    check("the newest release for Windows, wherever it is in the list", newest(mac + "," + old + "," + release("windows-v1.10", exe) + ", " + release("windows-v1.2", exe)) == "windows-v1.10");
+    check("not the Mac's, a beta or one without its file yet", newest(mac + "," + old + "," + release("windows-v3.0", exe, "", "true") + "," + release("windows-v3.0", "notes.txt")) == "windows-v1.9"
+        && newest(mac).empty());
+    check("nor what a release's notes say", newest(release("v2.0", "Lightswitch.dmg", R"(} \"tag_name\": \"windows-v9.0\", \"name\": \"LightswitchSetup.exe\" {)")).empty()
+        && newest(release("windows-v3.0/../../x", exe)).empty() && newest(release("windows-v3.0-beta", exe)).empty());
+    check("an answer that isn't a list", newestRelease("<html>").version.empty() && newestRelease("[{\"tag_name\": \"windows-v").version.empty());
 }
 
 int main() {

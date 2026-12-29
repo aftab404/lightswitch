@@ -916,29 +916,58 @@ bool isNewer(const std::vector<int>& a, const std::vector<int>& b) {
     return false;
 }
 
-/// The value of the next `"key": "value"` from `from` on, moving `from` past it. A quote inside a JSON string is always
-/// written \", so text in the release's notes can't look like a key.
-static std::optional<std::string> nextString(std::string_view json, const std::string& key, size_t& from) {
+/// What comes after `"key":` in `json`. A quote inside a JSON string is always written \", so text in a release's notes can't
+/// look like a key.
+static std::string_view valueOf(std::string_view json, const std::string& key) {
     const std::string quoted = "\"" + key + "\"";
-    while ((from = json.find(quoted, from)) != std::string_view::npos) {
-        from += quoted.size();
-        size_t i = json.find_first_not_of(" \t\r\n", from);
+    for (size_t at = json.find(quoted); at != std::string_view::npos; at = json.find(quoted, at + 1)) {
+        size_t i = json.find_first_not_of(" \t\r\n", at + quoted.size());
         if (i == std::string_view::npos || json[i] != ':') continue;
         i = json.find_first_not_of(" \t\r\n", i + 1);
-        if (i == std::string_view::npos || json[i] != '"') continue;
-        const size_t end = json.find('"', i + 1);
-        if (end == std::string_view::npos) return std::nullopt;
-        from = end;
-        return std::string(json.substr(i + 1, end - i - 1));
+        return i == std::string_view::npos ? std::string_view() : json.substr(i);
     }
-    return std::nullopt;
+    return {};
 }
 
-Release parseRelease(std::string_view json) {
-    Release release;
-    size_t from = 0;
-    if (auto tag = nextString(json, "tag_name", from)) release.version = parseVersion(*tag);
-    from = 0;
-    while (auto name = nextString(json, "name", from)) if (*name == "LightswitchSetup.exe") release.hasInstaller = true;
-    return release;
+/// The objects in a JSON list, each with everything in it.
+static std::vector<std::string_view> objectsIn(std::string_view list) {
+    std::vector<std::string_view> objects;
+    int depth = 0;
+    size_t start = 0;
+    bool inString = false;
+    for (size_t i = 0; i < list.size(); i++) {
+        const char c = list[i];
+        if (inString) {
+            if (c == '\\') i++;
+            else if (c == '"') inString = false;
+        } else if (c == '"') {
+            inString = true;
+        } else if (c == '{') {
+            if (depth++ == 0) start = i;
+        } else if (c == '}' && depth > 0 && --depth == 0) {
+            objects.push_back(list.substr(start, i - start + 1));
+        }
+    }
+    return objects;
+}
+
+Release newestRelease(std::string_view json) {
+    static constexpr std::string_view prefix = "windows-v";
+    Release newest;
+    for (std::string_view release : objectsIn(json)) {
+        if (!valueOf(release, "prerelease").starts_with("false") || !valueOf(release, "draft").starts_with("false")) continue;
+        std::string_view tag = valueOf(release, "tag_name");
+        if (!tag.starts_with('"')) continue;
+        tag.remove_prefix(1);
+        tag = tag.substr(0, tag.find('"'));
+        // It goes into the download's address, so nothing but a number may follow.
+        if (!tag.starts_with(prefix) || tag.find_first_not_of("0123456789.", prefix.size()) != std::string_view::npos) continue;
+        const std::vector<int> version = parseVersion(tag.substr(prefix.size()));
+        // It can be a moment before its file is there.
+        bool hasInstaller = false;
+        for (std::string_view asset : objectsIn(valueOf(release, "assets")))
+            hasInstaller |= valueOf(asset, "name").starts_with("\"LightswitchSetup.exe\"");
+        if (hasInstaller && !version.empty() && isNewer(version, newest.version)) newest = {version, std::string(tag)};
+    }
+    return newest;
 }
