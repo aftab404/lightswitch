@@ -28,6 +28,8 @@ final class SwitcherModel: ObservableObject {
             case window(WindowItem)
             case tab(BrowserTab)
             case app(InstalledApp)
+            /// `name` is what it does without what's searched for, like "Search Google".
+            case page(URL, name: String)
         }
 
         let target: Target
@@ -68,6 +70,27 @@ final class SwitcherModel: ObservableObject {
             badge = "Open"
         }
 
+        /// A web page, or a search on one for `text`, to open in the browser.
+        init(page: URL, name: String, searchingFor text: String? = nil, icon: NSImage?) {
+            target = .page(page, name: name)
+            id = page.absoluteString
+            title = text.map { "\(name) for “\($0)”" } ?? name
+            subtitle = text == nil ? PageAddress(id).text : PageAddress(id).domain
+            self.icon = icon
+            badge = nil
+        }
+
+        init(_ page: BrowserHistory.Page, icon: NSImage?, titleHits: Set<Int>, subtitleHits: Set<Int>) {
+            target = .page(page.url, name: "Open \(page.title)")
+            id = page.url.absoluteString
+            title = page.title
+            subtitle = page.address
+            self.icon = icon
+            badge = nil
+            self.titleHits = titleHits
+            self.subtitleHits = subtitleHits
+        }
+
         /// What VoiceOver calls the row.
         var spokenLabel: String {
             let parts: [String?] = switch target {
@@ -76,16 +99,18 @@ final class SwitcherModel: ObservableObject {
             case .tab(let tab): [title, tab.browserName, badge]
             // "Calculator, Open" would sound like it's open already.
             case .app: ["Open \(title)"]
+            // Not what's searched for, which would be read out again with every letter typed.
+            case .page(_, let name): [name]
             }
             return (parts + [isPinned ? "pinned" : nil]).compactMap { $0 }.joined(separator: ", ")
         }
 
-        /// The running app the row belongs to: a tab's is its browser. nil for an app that isn't running.
+        /// The running app the row belongs to: a tab's is its browser. nil for an app that isn't running, and a page.
         var pid: pid_t? {
             switch target {
             case .window(let item): item.pid
             case .tab(let tab): tab.pid
-            case .app: nil
+            case .app, .page: nil
             }
         }
     }
@@ -94,6 +119,8 @@ final class SwitcherModel: ObservableObject {
     private static let maxApps = 6
     /// The same goes for tabs other than the ones windows show, which can number in the hundreds.
     private static let maxOtherTabs = 10
+    /// And for pages visited before.
+    private static let maxPages = 5
     /// The shortest term matched with the app name first ("crweb"). Shorter ones would pick out a letter or two from
     /// both and match nearly everything.
     private static let minimumAppFirstTerm = 4
@@ -106,12 +133,12 @@ final class SwitcherModel: ObservableObject {
             refilter()
         }
     }
-    /// Matching windows and browser tabs, then matching apps that aren't running.
+    /// Matching windows and browser tabs, then matching apps that aren't running, then `Web.rows`.
     @Published private(set) var results: [Result] = [] {
         didSet { announceSoon() }
     }
-    /// Where the apps start in `results`, if any matched.
-    private(set) var firstAppIndex: Int?
+    /// What's above the rows of `results` that start a section.
+    private(set) var sectionTitles: [Int: String] = [:]
     @Published var selection = 0 {
         didSet { announceSoon() }
     }
@@ -135,6 +162,10 @@ final class SwitcherModel: ObservableObject {
     var apps: [InstalledApp] = [] {
         didSet { keepingSelection { refilter() } }
     }
+    /// The pages visited most, to offer when the query matches them.
+    var pages: [BrowserHistory.Page] = [] {
+        didSet { keepingSelection { refilter() } }
+    }
     /// The tabs of each browser that could be read, by pid. They're listed in place of that browser's windows:
     /// a browser window's row is just its current tab.
     private var tabs: [pid_t: [BrowserTab]] = [:]
@@ -149,6 +180,7 @@ final class SwitcherModel: ObservableObject {
     /// The tab, and its window's row if the window could be told apart from the browser's others by title.
     var onSwitchToTab: (BrowserTab, WindowItem?) -> Void = { _, _ in }
     var onOpen: (InstalledApp) -> Void = { _ in }
+    var onOpenPage: (URL) -> Void = { _ in }
     var onCloseWindow: (WindowItem) -> Void = { _ in }
     var onCloseTab: (BrowserTab) -> Void = { _ in }
     var onQuit: (pid_t) -> Void = { _ in }
@@ -185,8 +217,6 @@ final class SwitcherModel: ObservableObject {
     /// Something for VoiceOver to say. Only called while it's on.
     var onAnnounce: (String) -> Void = { _ in }
 
-    var hasTabs: Bool { !tabs.isEmpty }
-
     /// The app that was frontmost when the panel opened. Its top window is the one the user is already in.
     private var currentAppPID: pid_t?
     /// Rows whose window or tab is being closed, so pressing ⌘W on one again doesn't close another tab at the same
@@ -211,12 +241,8 @@ final class SwitcherModel: ObservableObject {
         let rows = min(results.count, Layout.maxVisibleRows)
         if rows > 0 {
             height += 1 + CGFloat(rows) * Layout.rowHeight + Layout.listPadding * 2
-            // The Applications title, unless it starts below the visible rows.
-            if let firstAppIndex, firstAppIndex < Layout.maxVisibleRows {
-                height += Layout.sectionTitleHeight
-            }
-        } else if !query.isEmpty {
-            height += 1 + Layout.rowHeight
+            // Not the titles that start below the visible rows.
+            height += CGFloat(sectionTitles.keys.filter { $0 < Layout.maxVisibleRows }.count) * Layout.sectionTitleHeight
         }
         return height
     }
@@ -341,6 +367,7 @@ final class SwitcherModel: ObservableObject {
         case .window(let item): onConfirm(item)
         case .tab(let tab): onSwitchToTab(tab, window(of: tab))
         case .app(let app): onOpen(app)
+        case .page(let url, _): onOpenPage(url)
         }
     }
 
@@ -372,7 +399,11 @@ final class SwitcherModel: ObservableObject {
     private var appPaths: [pid_t: String] = [:]
     /// Browsers whose tabs are still being read. A tab pinned in one can't be found yet.
     var unreadBrowsers: Set<pid_t> = [] {
-        didSet { pickIfReady() }
+        didSet {
+            pickIfReady()
+            // The web's rows wait for every tab.
+            if unreadBrowsers.isEmpty, !oldValue.isEmpty, !query.isEmpty { keepingSelection { refilter() } }
+        }
     }
     /// The number pressed with ⌘ before its row was there. The panel opens with ⌘ down already, so that's easily done.
     private var pendingPick: Int?
@@ -445,6 +476,8 @@ final class SwitcherModel: ObservableObject {
             return path(of: tab.pid).map { Pin(app: $0, appName: tab.browserName, pid: tab.pid, tabID: tab.tabID, url: tab.url) }
         case .app(let app):
             return Pin(app: app.path, appName: app.name)
+        case .page:
+            return nil
         }
     }
 
@@ -639,7 +672,7 @@ final class SwitcherModel: ObservableObject {
         let window: WindowItem? = switch results.indices.contains(selection) ? results[selection].target : nil {
         case .window(let item): item
         case .tab(let tab): self.window(of: tab)
-        case .app, nil: nil
+        case .app, .page, nil: nil
         }
         guard let window, window.element != nil, !window.isMinimized else {
             NSSound.beep()
@@ -684,10 +717,7 @@ final class SwitcherModel: ObservableObject {
 
     // MARK: VoiceOver
 
-    /// Shown and announced in place of the list when the query matches nothing.
-    var noMatches: String { hasTabs ? "No matching windows, tabs or apps" : "No matching windows or apps" }
-
-    /// Has VoiceOver say which row is selected, or that there's none, if that changed. Focus stays in the search field,
+    /// Has VoiceOver say which row is selected, if that changed. Focus stays in the search field,
     /// so it wouldn't by itself. One change can set `results` and `selection` several times, so this waits until it's
     /// over.
     private func announceSoon() {
@@ -696,8 +726,7 @@ final class SwitcherModel: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isAnnouncingSoon = false
-            let text = self.results.indices.contains(self.selection) ? self.results[self.selection].spokenLabel
-                : self.query.isEmpty ? nil : self.noMatches
+            let text = self.results.indices.contains(self.selection) ? self.results[self.selection].spokenLabel : nil
             if let text, text != self.announced { self.onAnnounce(text) }
             self.announced = text
         }
@@ -730,7 +759,7 @@ final class SwitcherModel: ObservableObject {
         let pinnedIDs = Set(pinnedRows.map(\.id))
 
         if terms.isEmpty {
-            firstAppIndex = nil
+            sectionTitles = [:]
             // Each browser window as its tabs, the current one (the window's own row) first, then the one you were on
             // before it if that was in this window too. Windows of a browser that have no row here, like ones on
             // another Space, go after its last row.
@@ -836,8 +865,29 @@ final class SwitcherModel: ObservableObject {
                 return result
             }
 
-            firstAppIndex = appResults.isEmpty ? nil : listed.count
-            results = listed + appResults
+            // Only once every window and tab is there, so typing quickly and pressing Return doesn't open a page again.
+            var web: (sites: [Result], others: [Result]) = ([], [])
+            if !items.isEmpty, unreadBrowsers.isEmpty {
+                let open = Set(tabs.values.joined().map(\.url))
+                web = Web.rows(for: query, in: pages.filter { !open.contains($0.url.absoluteString) }, limit: Self.maxPages)
+            }
+            // What has every term at the start of a word comes before the sites that start with one, and what only has the
+            // letters somewhere comes after them.
+            func isClear(_ row: Result, _ text: String) -> Bool {
+                let text = Fuzzy.Text(Array(text))
+                return web.sites.isEmpty || terms.allSatisfy { Fuzzy.substringMatch($0, in: text) { text.bonus[$0] > 0 } != nil }
+            }
+            let clear = Set((listed.filter { isClear($0, "\($0.title) \($0.subtitle)") } + appResults.filter { isClear($0, $0.title) }).map(\.id))
+            let unclear = (listed + appResults).filter { !clear.contains($0.id) }
+            var rows = listed.filter { clear.contains($0.id) }
+            sectionTitles = [:]
+            for (title, section) in [("Applications", appResults.filter { clear.contains($0.id) }),
+                                     ("Web", web.sites + (unclear.isEmpty ? web.others : [])),
+                                     ("Other Matches", unclear.isEmpty ? [] : unclear + web.others)] where !section.isEmpty {
+                sectionTitles[rows.count] = title
+                rows += section
+            }
+            results = rows
             selection = 0
         }
         onHeightChange(height)
@@ -1292,11 +1342,9 @@ struct SwitcherView: View {
                         // Lazy, since every open tab can be listed: only the rows in view are built.
                         LazyVStack(spacing: 0) {
                             ForEach(Array(model.results.enumerated()), id: \.element.id) { index, result in
-                                // The title goes with the first app's row, so scrolling to that row shows it too.
+                                // The title goes with the section's first row, so scrolling to that row shows it too.
                                 VStack(spacing: 0) {
-                                    if index == model.firstAppIndex {
-                                        sectionTitle("Applications")
-                                    }
+                                    if let title = model.sectionTitles[index] { sectionTitle(title) }
                                     ResultRow(result: result, isSelected: index == model.selection, number: model.number(ofRow: index))
                                         .onTapGesture { choose(index) }
                                         .accessibilityAction { choose(index) }
@@ -1316,13 +1364,6 @@ struct SwitcherView: View {
                     // it had before.
                     .id("\(model.showCount) \(model.pinChanges) \(model.query)")
                 }
-            } else if !model.query.isEmpty {
-                separator
-                Text(model.noMatches)
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: Layout.rowHeight)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

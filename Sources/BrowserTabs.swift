@@ -1,6 +1,30 @@
 import AppKit
 import CoreServices
 
+/// A page's address, as it's shown and searched.
+struct PageAddress {
+    /// The host without "www." (and with any port).
+    let domain: String
+    /// The domain and path.
+    let text: String
+    /// Where the top-level domain (".com") is in `text`.
+    let topLevelDomain: Range<Int>?
+
+    init(_ url: String) {
+        let components = URLComponents(string: url)
+        var host = components?.host ?? ""
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        domain = BrowserTab.domain(of: components)
+        let path = components?.path ?? ""
+        text = host.isEmpty ? url : path == "/" ? domain : domain + path // about:blank, file:///…
+        topLevelDomain = host.lastIndex(of: ".").flatMap { dot in
+            // Not the last part of an IP address.
+            host[host.index(after: dot)...].contains(where: \.isLetter)
+                ? host.distance(from: host.startIndex, to: dot) ..< host.count : nil
+        }
+    }
+}
+
 /// A tab in one of the browsers Lightswitch can read over Apple Events.
 struct BrowserTab {
     let pid: pid_t
@@ -70,28 +94,15 @@ struct BrowserTab {
         let tabID = window.tabIDs.indices.contains(index - 1) ? window.tabIDs[index - 1] : ""
         self.tabID = tabID.isEmpty ? nil : tabID
 
-        let components = URLComponents(string: url)
-        var host = components?.host ?? ""
-        if host.hasPrefix("www.") { host.removeFirst(4) }
-        let domain = Self.domain(of: components)
-        self.domain = domain
-        var address = url // about:blank, file:///…
-        if !host.isEmpty {
-            let path = components?.path ?? ""
-            address = path == "/" ? domain : domain + path
-        }
-        topLevelDomain = host.lastIndex(of: ".").flatMap { dot in
-            // Not the last part of an IP address.
-            host[host.index(after: dot)...].contains(where: \.isLetter)
-                ? host.distance(from: host.startIndex, to: dot) ..< host.count : nil
-        }
-
-        self.title = title.isEmpty ? (address.isEmpty ? "Untitled" : address) : title
+        let address = PageAddress(url)
+        domain = address.domain
+        topLevelDomain = address.topLevelDomain
+        self.title = title.isEmpty ? (address.text.isEmpty ? "Untitled" : address.text) : title
         subtitle = domain.isEmpty ? browser.name : domain + " · " + browser.name
         browserNameOffset = domain.isEmpty ? 0 : domain.count + 3
         nameText = Fuzzy.Text(Array(self.title) + [" "] + Array(browser.name))
         browserFirstText = Fuzzy.Text(Array(browser.name) + [" "] + Array(self.title))
-        addressText = Fuzzy.Text(Array(address))
+        addressText = Fuzzy.Text(Array(address.text))
     }
 
     /// `domain`, for any address.
@@ -99,7 +110,7 @@ struct BrowserTab {
         domain(of: URLComponents(string: url))
     }
 
-    private static func domain(of components: URLComponents?) -> String {
+    fileprivate static func domain(of components: URLComponents?) -> String {
         var domain = components?.host ?? ""
         if domain.hasPrefix("www.") { domain.removeFirst(4) }
         if let port = components?.port { domain += ":\(port)" }

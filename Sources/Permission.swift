@@ -330,15 +330,26 @@ enum Accessibility {
         }
     }
 
-    private static func clearEntry() {
+    /// Before this build first tries to read another app's data, which macOS 27 has a switch for under Files & Folders. It
+    /// turns a switch left by an older build off again as soon as this one tries, however often the user turns it on.
+    static func clearOldDataEntry() {
+        #if !DEMO
+        let key = "buildThatReadData"
+        guard let requirement, UserDefaults.standard.string(forKey: key) != requirement else { return }
+        clearEntry(of: "SystemPolicyAppDataDetailed")
+        UserDefaults.standard.set(requirement, forKey: key)
+        #endif
+    }
+
+    private static func clearEntry(of service: String = "Accessibility") {
         let reset = Process()
         reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        reset.arguments = ["reset", "Accessibility", Bundle.main.bundleIdentifier ?? "com.aftabkhan.lightswitch"]
+        reset.arguments = ["reset", service, Bundle.main.bundleIdentifier ?? "com.aftabkhan.lightswitch"]
         do {
             try reset.run()
             reset.waitUntilExit()
         } catch {
-            NSLog("Lightswitch: could not reset the \(Permission.current.name) entry: \(error)")
+            NSLog("Lightswitch: could not reset the \(service) entry: \(error)")
         }
     }
 

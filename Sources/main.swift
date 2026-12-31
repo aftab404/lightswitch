@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         model.onConfirm = { [weak self] item in self?.confirm(item) }
         model.onSwitchToTab = { [weak self] tab, window in self?.switchTo(tab, window: window) }
         model.onOpen = { [weak self] app in self?.open(app) }
+        model.onOpenPage = { [weak self] url in self?.open(url) }
         model.onCancel = { [weak self] in self?.hide() }
         model.onHeightChange = { [weak self] height in self?.resize(to: height) }
         recorder.onRecord = { [weak self] shortcut in self?.use(shortcut) }
@@ -58,6 +59,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             self.model.apps = InstalledApps.launchable
         }
         InstalledApps.refreshIfStale()
+        BrowserHistory.onUpdate = { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.model.pages = BrowserHistory.pages
+        }
+        BrowserHistory.refreshIfChanged()
         BrowserTabs.onUpdate = { [weak self] pid, tabs in
             // Possibly from a read started by an earlier opening that took a while; it's still recent.
             guard let self, self.panel.isVisible else { return }
@@ -160,6 +166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         model.apps = InstalledApps.launchable
         InstalledApps.refreshIfStale()
+        model.pages = BrowserHistory.pages
+        BrowserHistory.refreshIfChanged()
         // The welcome window asks about each browser itself, so trying the shortcut from there doesn't bring up prompts.
         tabReads = BrowserTabs.refresh(askingPermission: !welcome.isVisible)
         heldWindows = nil
@@ -220,6 +228,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         recordCurrentTab()
         hide()
         InstalledApps.open(app)
+    }
+
+    private func open(_ page: URL) {
+        recordCurrentTab()
+        hide()
+        if !NSWorkspace.shared.open(page) { NSSound.beep() }
     }
 
     /// Before you leave a tab, notes its address, which finds it again if its page changes its title meanwhile.

@@ -149,6 +149,10 @@ final class WelcomeModel: ObservableObject {
     /// The supported browsers that are running.
     @Published private(set) var browsers: [BrowserRow] = []
     @Published private(set) var searchesTabs = BrowserTabs.isOn
+    @Published private(set) var suggestsWebsites = BrowserHistory.isOn
+    /// The browser they're from. nil if the default one isn't one Lightswitch can read the history of.
+    @Published private(set) var historyBrowser: String?
+    @Published private(set) var historyIsReadable = false
     @Published private(set) var hasOpenedSwitcher = false
     /// nil while Lightswitch isn't in an Applications folder, the only place it opens at login from.
     @Published private(set) var opensAtLogin: Bool?
@@ -176,12 +180,14 @@ final class WelcomeModel: ObservableObject {
     var nextStep: Int? { access == .nothing || needsRelaunch ? 1 : !shortcutIsReady ? 2 : nil }
     var hasAllAccess: Bool { access == .allApps && !needsRelaunch }
     var browsersAreDone: Bool { searchesTabs && !browsers.isEmpty && browsers.allSatisfy { $0.access == .allowed } }
+    var websitesAreDone: Bool { suggestsWebsites && historyIsReadable }
     var isAsking: Bool { browsers.contains { $0.access == .asking } }
 
     func prepareForShow(greeting: Greeting) {
         self.greeting = greeting
         hasAskedForAccess = false
         hasOpenedSwitcher = false
+        historyIsReadable = false
         shortcutProblem = nil
         opensAtLogin = loginItemState()
         refresh(announcing: false)
@@ -190,7 +196,7 @@ final class WelcomeModel: ObservableObject {
 
     /// Reads what may have changed outside the window. Called every second while it's open.
     func refresh(announcing: Bool = true) {
-        let hadAccess = grantedAccess, wasReady = shortcutIsReady
+        let hadAccess = grantedAccess, wasReady = shortcutIsReady, hadWebsites = websitesAreDone
         needsRelaunch = Accessibility.notice == .relaunch
         access = Accessibility.access
         grantedAccess = Accessibility.grantedAccess
@@ -201,8 +207,10 @@ final class WelcomeModel: ObservableObject {
         canUseAlternative = shortcut != Self.alternative && !Self.alternative.isTakenBySystem
         if shortcutIsReady { shortcutProblem = nil }
         updateBrowserList()
+        checkHistory()
         // With access to some apps only, the user may still be choosing more.
-        if announcing && ((grantedAccess == .allApps && hadAccess != .allApps) || (shortcutIsReady && !wasReady)) {
+        if announcing && ((grantedAccess == .allApps && hadAccess != .allApps) || (shortcutIsReady && !wasReady)
+            || (websitesAreDone && !hadWebsites)) {
             onStepDoneElsewhere()
         }
     }
@@ -257,6 +265,16 @@ final class WelcomeModel: ObservableObject {
         if on { checkBrowsers() }
     }
 
+    func setSuggestsWebsites(_ on: Bool) {
+        BrowserHistory.isOn = on
+        suggestsWebsites = on
+        checkHistory()
+    }
+
+    func openFilesAndFoldersSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!)
+    }
+
     func setOpensAtLogin(_ on: Bool) {
         onSetOpensAtLogin(on)
         opensAtLogin = loginItemState()
@@ -267,6 +285,14 @@ final class WelcomeModel: ObservableObject {
     }
 
     // MARK: Browsers
+
+    private func checkHistory() {
+        let browser = BrowserHistory.browser
+        historyBrowser = browser?.name
+        let wasReadable = historyIsReadable
+        historyIsReadable = suggestsWebsites && (wasReadable || browser.map(BrowserHistory.isReadable) == true)
+        if historyIsReadable, !wasReadable { BrowserHistory.refreshIfChanged() }
+    }
 
     /// Checks every listed browser again, without prompting.
     func checkBrowsers() {
@@ -364,6 +390,18 @@ final class WelcomeModel: ObservableObject {
                 + "the first time you open Lightswitch with one running, macOS asks whether it may read its tabs."
             : "Search the tabs open in your browsers, too. macOS asks once for each browser."
     }
+
+    var websitesDetail: String {
+        guard let historyBrowser else { return "This works when Chrome, Edge, Brave, Vivaldi or Chromium is your default browser." }
+        guard suggestsWebsites else {
+            return "Off. Turn it on to find the websites you visit by a few letters, as in \(historyBrowser)'s address bar."
+        }
+        return historyIsReadable
+            ? "Lightswitch looks through \(historyBrowser)'s history when you open it. It keeps no copy, and what it reads never "
+                + "leaves your Mac. Private windows aren't in there."
+            : "macOS doesn't let Lightswitch read \(historyBrowser)'s history yet. In System Settings, click Lightswitch under Files "
+                + "& Folders and turn on \(historyBrowser)."
+    }
 }
 
 // MARK: Views
@@ -399,6 +437,8 @@ struct WelcomeView: View {
             shortcutStep
             Divider().padding(.leading, 38)
             browsersStep
+            Divider().padding(.leading, 38)
+            websitesStep
             Divider().padding(.leading, 38)
             tryStep
         }
@@ -510,8 +550,26 @@ struct WelcomeView: View {
         }
     }
 
+    private var websitesStep: some View {
+        Step(number: 4, title: "Websites you visit", isDone: model.websitesAreDone, accessory: {
+            Spacer()
+            Toggle("Suggest websites you visit", isOn: Binding(get: { model.suggestsWebsites }, set: { model.setSuggestsWebsites($0) }))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+                .disabled(model.historyBrowser == nil && !model.suggestsWebsites)
+        }) {
+            Detail(model.websitesDetail)
+            if model.suggestsWebsites, model.historyBrowser != nil, !model.historyIsReadable {
+                Button("Open Settings…") { model.openFilesAndFoldersSettings() }
+                    .controlSize(.small)
+                    .padding(.top, 2)
+            }
+        }
+    }
+
     private var tryStep: some View {
-        Step(number: 4, title: "Try it", isDone: model.hasOpenedSwitcher) {
+        Step(number: 5, title: "Try it", isDone: model.hasOpenedSwitcher) {
             let keys = Text(model.shortcut.description).fontWeight(.semibold).foregroundStyle(.primary)
             if model.hasOpenedSwitcher {
                 Detail("That's it. Tab or the arrow keys pick a row, Return takes you there and Esc closes the panel.")

@@ -20,6 +20,8 @@
 	<string>5</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSAppDataUsageDescription</key>
+	<string>Lightswitch reads your browser's history so it can find the websites you visit. It never leaves your Mac.</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
