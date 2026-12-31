@@ -183,6 +183,7 @@ final class SwitcherModel: ObservableObject {
     var onOpenPage: (URL) -> Void = { _ in }
     var onCloseWindow: (WindowItem) -> Void = { _ in }
     var onCloseTab: (BrowserTab) -> Void = { _ in }
+    var onRemovePage: (URL) -> Void = { _ in }
     var onQuit: (pid_t) -> Void = { _ in }
     var onMinimize: (WindowItem) -> Void = { _ in }
     var onHide: (pid_t) -> Void = { _ in }
@@ -575,13 +576,19 @@ final class SwitcherModel: ObservableObject {
 
     // MARK: Closing and quitting
 
-    /// ⌘W: closes the selected window or tab. An app's row has no window to close.
+    /// ⌘W: closes the selected window or tab, or takes a page visited before out of the suggestions. An app's row has no
+    /// window to close.
     func closeSelected() {
         guard results.indices.contains(selection) else {
             NSSound.beep()
             return
         }
         let result = results[selection]
+        if case .page(let url, _) = result.target, pages.contains(where: { $0.url == url }) {
+            onRemovePage(url)
+            removingRows(where: { $0.id == result.id }) { pages.removeAll { $0.url == url } }
+            return
+        }
         guard closing[result.id] == nil else { return }
         let pin = pinnedRows.firstIndex { $0.id == result.id }.map { pins[$0].id }
         closing.updateValue(pin, forKey: result.id)

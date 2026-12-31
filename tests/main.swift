@@ -69,6 +69,15 @@ check("not by “.com”", found("com"), [])
 check("nor by letters here and there", found("lnbx"), [])
 check("every term has to be there", found("linear jazz"), [])
 
+let inbox = BrowserHistory.fingerprint(of: URL(string: "https://mail.example.com/u/0/#inbox")!)
+check("removed is removed, whatever is open on the page", BrowserHistory.fingerprint(of: URL(string: "https://mail.example.com/u/0/#inbox/a")!), inbox)
+check("but only that page", BrowserHistory.fingerprint(of: URL(string: "https://mail.example.com/u/1/#inbox")!) == inbox, false)
+check("and its address isn't saved", inbox.contains("mail"), false)
+let youtube = pages.first { $0.address == "youtube.com" }! // last visited yesterday
+func isRemoved(daysAgo: Double) -> Bool { BrowserHistory.isRemoved(youtube, in: [BrowserHistory.fingerprint(of: youtube.url): Date(timeIntervalSinceNow: -daysAgo * 86400)]) }
+check("it's back once it was visited again", [isRemoved(daysAgo: 0), isRemoved(daysAgo: 0.9), isRemoved(daysAgo: 1.1)], [true, true, false])
+check("and never gone if it wasn't removed", BrowserHistory.isRemoved(youtube, in: [inbox: Date()]), false)
+
 // MARK: The list
 
 MainActor.assumeIsolated {
@@ -115,6 +124,10 @@ MainActor.assumeIsolated {
     check("in sections", model.sectionTitles, [1: "Applications", 2: "Web", 6: "Other Matches"])
     model.query = "berl"; check("without such a site, as before", titles(), ["Weather Berlin", "Search Google for “berl”"])
     model.query = "linear algebra"; check("every term has to be clear", titles().first, "Reading: linear algebra")
+    var removed: [String] = []; model.onRemovePage = { removed.append($0.absoluteString) }
+    model.query = "lin"; model.selection = 3; model.closeSelected()
+    check("⌘W removes a page and selects the next", [removed, [model.results[model.selection].title]], [["https://linear.app/acme/inbox"], ["WEB-1 Fix the cart"]])
+    model.query = "linear"; check("it's gone from other searches too", titles().contains("Inbox – Linear"), false)
     model.pages = []; model.query = "yt lofi"; check("without history, only the search", titles(), ["Search Google for “yt lofi”"])
 }
 print(failed == 0 ? "All passed" : "\(failed) failed")

@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SQLite3
 
 /// The pages visited most in the default browser, which its address bar suggests too. They're read from its history when the
@@ -10,17 +11,19 @@ enum BrowserHistory {
         let address: String
         /// How likely it's the one that's wanted, before anything is typed.
         let score: Double
+        fileprivate(set) var lastVisit: Date
         fileprivate let titleText: Fuzzy.Text
         fileprivate let addressText: Fuzzy.Text
         fileprivate let topLevelDomain: Range<Int>?
         fileprivate let domainLength: Int
 
-        init(url: URL, title: String, score: Double) {
+        init(url: URL, title: String, score: Double, lastVisit: Date = .distantPast) {
             let address = PageAddress(url.absoluteString)
             self.url = url
             self.address = address.text
             self.title = title.isEmpty ? address.text : title
             self.score = score
+            self.lastVisit = lastVisit
             titleText = Fuzzy.Text(Array(title)) // empty if it hasn't one: the address is searched anyway
             addressText = Fuzzy.Text(Array(address.text))
             topLevelDomain = address.topLevelDomain
@@ -102,7 +105,8 @@ enum BrowserHistory {
                 // Turned off meanwhile. Or it couldn't be read, maybe because the browser was just writing it: next time, then.
                 guard isOn, let read else { return }
                 lastRead = changed
-                pages = read
+                let removed = removed
+                pages = removed.isEmpty ? read : read.filter { !isRemoved($0, in: removed) }
                 onUpdate()
             }
         }
@@ -126,26 +130,32 @@ enum BrowserHistory {
             WHERE hidden = 0 AND url LIKE 'http%' AND (typed_count > 0 OR visit_count > 3 OR last_visit_time > ?)
             """, -1, &statement, nil) == SQLITE_OK, sqlite3_bind_int64(statement, 1, recent) == SQLITE_OK else { return nil }
 
-        var found: [(url: URL, title: String, score: Double)] = []
+        var found: [(url: URL, title: String, score: Double, lastVisit: Date)] = []
         var status = sqlite3_step(statement)
         while status == SQLITE_ROW {
             if let text = sqlite3_column_text(statement, 0).map({ String(cString: $0) }), let url = URL(string: text), !isGoogleSearch(url) {
                 let title = sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? ""
                 let visits = Double(sqlite3_column_int64(statement, 2)), typed = Double(sqlite3_column_int64(statement, 3))
-                let days = (now.timeIntervalSince1970 + epoch - Double(sqlite3_column_int64(statement, 4)) / 1_000_000) / 86400
+                let lastVisit = Date(timeIntervalSince1970: Double(sqlite3_column_int64(statement, 4)) / 1_000_000 - epoch)
+                let days = now.timeIntervalSince(lastVisit) / 86400
                 let recency = days < 4 ? 1 : days < 14 ? 0.7 : days < 31 ? 0.5 : days < 90 ? 0.3 : 0.1
-                found.append((url, title, (visits + 5 * typed).squareRoot() * recency))
+                found.append((url, title, (visits + 5 * typed).squareRoot() * recency, lastVisit))
             }
             status = sqlite3_step(statement)
         }
         guard status == SQLITE_DONE else { return nil }
 
         // Pages that would look the same, like an inbox with something different open, are listed once.
-        var seen: Set<String> = []
+        var places: [String: Int] = [:]
         var pages: [Page] = []
-        for (url, title, score) in found.sorted(by: { $0.score > $1.score }) where pages.count < maxPages {
-            let page = Page(url: url, title: title, score: score)
-            if seen.insert("\(page.address)\n\(page.title)").inserted { pages.append(page) }
+        for (url, title, score, lastVisit) in found.sorted(by: { $0.score > $1.score }) where pages.count < maxPages {
+            let page = Page(url: url, title: title, score: score, lastVisit: lastVisit)
+            if let place = places["\(page.address)\n\(page.title)"] {
+                pages[place].lastVisit = max(pages[place].lastVisit, lastVisit)
+            } else {
+                places["\(page.address)\n\(page.title)"] = pages.count
+                pages.append(page)
+            }
         }
         return pages
     }
@@ -153,6 +163,31 @@ enum BrowserHistory {
     /// What was searched for before can be searched for again, and would crowd out the pages.
     private static func isGoogleSearch(_ url: URL) -> Bool {
         url.path == "/search" && PageAddress(url.absoluteString).domain.hasPrefix("google.")
+    }
+
+    // MARK: Removing
+
+    /// When pages were removed, by their fingerprint.
+    private static var removed: [String: Date] {
+        get { UserDefaults.standard.dictionary(forKey: "removedWebsites") as? [String: Date] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "removedWebsites") }
+    }
+
+    /// Doesn't suggest the page any more, until it's visited again. The browser's own history stays as it is.
+    static func remove(_ url: URL) {
+        removed[fingerprint(of: url)] = Date()
+        pages.removeAll { $0.url == url }
+    }
+
+    static func isRemoved(_ page: Page, in removed: [String: Date]) -> Bool {
+        removed[fingerprint(of: page.url)].map { page.lastVisit <= $0 } ?? false
+    }
+
+    /// What's saved of a removed page, so its address isn't written down. It's the same whatever comes after "#", which in
+    /// Gmail, say, is the message that's open.
+    static func fingerprint(of url: URL) -> String {
+        let address = url.absoluteString.prefix { $0 != "#" }
+        return SHA256.hash(data: Data(address.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: Searching

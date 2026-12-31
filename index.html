@@ -488,7 +488,7 @@
       <div class="details">
         <div class="detail">
           <h4><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="M3 8h18M8 21h8"/></svg>Every window, tab and app</h4>
-          <p>Lists the titles of all open windows across your apps, on every desktop and in full screen, including minimized windows and hidden apps. Browser windows are listed as their tabs, in Chrome, Safari, Brave, Dia (beta), Edge and Vivaldi. Apps that aren't running yet show up below, ready to open.</p>
+          <p>Lists the titles of all open windows across your apps, on every desktop and in full screen, including minimized windows and hidden apps. Browser windows are listed as their tabs, in Chrome, Safari, Brave, Dia (beta), Edge and Vivaldi. Apps that aren't running yet show up below, ready to open, and on the Mac the websites you visit can too.</p>
         </div>
         <div class="detail">
           <h4><svg viewBox="0 0 24 24"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg>Back and forth</h4>
@@ -504,7 +504,7 @@
         </div>
         <div class="detail">
           <h4><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Private by design</h4>
-          <p>No accounts, no analytics, no tracking. Lightswitch never contacts the network unless you choose Check for Updates, and window titles and tabs are read locally and never leave your Mac.</p>
+          <p>No accounts, no analytics, no tracking. Lightswitch itself never goes online unless you choose Check for Updates. Window titles, tabs and, only if you turn it on, your browser's history are read locally and never leave your Mac.</p>
         </div>
         <div class="detail">
           <h4><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M3 12h3M18 12h3M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1"/><circle cx="12" cy="12" r="3.5"/></svg>Out of the way</h4>
@@ -521,13 +521,13 @@
       </div>
       <dl class="keys">
         <div class="key-row"><dt><kbd>⌘</kbd><kbd>Space</kbd></dt><dd>Open or close Lightswitch</dd></div>
-        <div class="key-row"><dt><kbd>a–z</kbd></dt><dd>Filter windows, tabs and apps as you type</dd></div>
+        <div class="key-row"><dt><kbd>a–z</kbd></dt><dd>Filter windows, tabs, apps and websites as you type</dd></div>
         <div class="key-row"><dt><kbd>⇥</kbd><span class="or">or</span><kbd>↓</kbd><span class="or">or</span><span class="combo"><kbd>⌘</kbd><kbd>J</kbd></span></dt><dd>Next result</dd></div>
         <div class="key-row"><dt><kbd>⇧</kbd><kbd>⇥</kbd><span class="or">or</span><kbd>↑</kbd><span class="or">or</span><span class="combo"><kbd>⌘</kbd><kbd>K</kbd></span></dt><dd>Previous result</dd></div>
-        <div class="key-row"><dt><kbd>↩</kbd></dt><dd>Jump to the window or tab, or open the app</dd></div>
+        <div class="key-row"><dt><kbd>↩</kbd></dt><dd>Jump to the window or tab, or open the app or website</dd></div>
         <div class="key-row"><dt><kbd>⌘</kbd><kbd>1</kbd><span class="or">to</span><span class="combo"><kbd>⌘</kbd><kbd>9</kbd></span></dt><dd>Jump to that row</dd></div>
         <div class="key-row"><dt><span class="combo"><kbd>⌘</kbd><kbd>P</kbd></span></dt><dd>Pin or unpin the selected row</dd></div>
-        <div class="key-row"><dt><kbd>⌘</kbd><kbd>W</kbd></dt><dd>Close the selected window or tab</dd></div>
+        <div class="key-row"><dt><kbd>⌘</kbd><kbd>W</kbd></dt><dd>Close the selected window or tab, or remove a suggested website</dd></div>
         <div class="key-row"><dt><kbd>⌘</kbd><kbd>M</kbd></dt><dd>Minimize the selected window</dd></div>
         <div class="key-row"><dt><kbd>⌘</kbd><kbd>H</kbd></dt><dd>Hide the selected app</dd></div>
         <div class="key-row"><dt><kbd>⌘</kbd><kbd>Q</kbd></dt><dd>Quit the selected app</dd></div>
@@ -557,7 +557,7 @@
         <div class="step-card">
           <span class="step-num">3</span>
           <h3>Follow the welcome window</h3>
-          <p>Lightswitch opens a short setup window that ticks off each step as you go. Click <span class="path">Allow Access…</span> and switch on Lightswitch in <span class="path">System Settings → Privacy &amp; Security → Accessibility</span>, called <span class="path">Device Control and Data Access</span> on macOS 27.0 to 27.2. From macOS 27.3 it's <span class="path">System &amp; App Protection Override</span>, where you add Lightswitch yourself, and the window lists the steps. macOS only shares window titles through this permission. Optionally, click <span class="path">Allow…</span> next to each running browser to search its tabs. Reopen the window any time with <span class="path">Setup…</span> in the menu bar.</p>
+          <p>Lightswitch opens a short setup window that ticks off each step as you go. Click <span class="path">Allow Access…</span> and switch on Lightswitch in <span class="path">System Settings → Privacy &amp; Security → Accessibility</span>, called <span class="path">Device Control and Data Access</span> on macOS 27.0 to 27.2. From macOS 27.3 it's <span class="path">System &amp; App Protection Override</span>, where you add Lightswitch yourself, and the window lists the steps. macOS only shares window titles through this permission. Optionally, click <span class="path">Allow…</span> next to each running browser to search its tabs, and turn on <span class="path">Websites you visit</span> to find those too. Reopen the window any time with <span class="path">Setup…</span> in the menu bar.</p>
         </div>
         <div class="step-card">
           <span class="step-num">4</span>
@@ -612,8 +612,13 @@ cd lightswitch
           <p>Yes, in Chrome, Safari, Brave, Dia (beta), Microsoft Edge, Vivaldi and Chromium. As soon as the panel opens, each browser window is listed as its tabs, current tab first. ⌘Space then Return flips back to the tab you came from, whether you switched tabs with Lightswitch or in the browser itself, and from a tab to the window you were in before it. A tab matches on its title or its address, so <code>jira</code> finds your Jira board even when its title doesn't say Jira, and <code>local3000</code> finds your dev server at localhost:3000. Return makes that tab current, brings its window to the front and switches to the browser. Lightswitch only reads browsers that are already running and never launches one. Dia support hasn't been tried in Dia itself yet, so please report what doesn't work. There, it lists the tabs of the Space each window shows, and flips back between two tabs of one window only if it switched you to or from the other one. Firefox can't be supported on a Mac: it gives other apps no access to its tabs. On Windows, tabs are found in Chrome, Edge, Brave and Firefox, by title only.</p>
         </details>
         <details>
+          <summary>Can it open websites?</summary>
+          <p>On the Mac, yes. Type an address such as <code>youtube.com</code>, or a few letters of a site you visit, and it's listed under Web. The last row always searches Google for what you typed. Both open in your default browser. Windows, tabs and apps with a word that starts with what you typed still come first, and a tab that's open already isn't listed twice.</p>
+          <p>To find the sites you visit, turn on <span class="path">Websites you visit</span> in the setup window. Lightswitch then looks through your default browser's history, as its address bar does, if that's Chrome, Edge, Brave, Vivaldi or Chromium. It's off until you turn it on, stays on your Mac and is only kept in memory, nothing is sent while you type, and private windows are never in it. ⌘W removes a page from the suggestions until you visit it again, and leaves your browser's history alone. From macOS 27, macOS also has to let Lightswitch read it: in <span class="path">System Settings → Privacy &amp; Security → Files &amp; Folders</span>, click Lightswitch and turn on your browser.</p>
+        </details>
+        <details>
           <summary>What's different on Windows?</summary>
-          <p>The search, pins and flipping back work the same way. The shortcut is Alt+Space, and in the panel Alt or Ctrl does what ⌘ does: hold Alt and press Space, then J to move down or 2 to go to the second row. Alt+H minimizes all of an app's windows, since Windows can't hide an app, and Alt+Q closes them all. The Windows version is new, so please report what doesn't work.</p>
+          <p>The search, pins and flipping back work the same way. The shortcut is Alt+Space, and in the panel Alt or Ctrl does what ⌘ does: hold Alt and press Space, then J to move down or 2 to go to the second row. Alt+H minimizes all of an app's windows, since Windows can't hide an app, and Alt+Q closes them all. It doesn't list websites or search Google yet. The Windows version is new, so please report what doesn't work.</p>
         </details>
         <details>
           <summary>Can I pin the windows I keep switching between?</summary>
@@ -649,7 +654,7 @@ cd lightswitch
         </details>
         <details>
           <summary>Why do I have to allow access again after updating?</summary>
-          <p>macOS ties the permission to the exact build of the app, and each version is a new build. Lightswitch opens its welcome window when it starts without access: click <span class="path">Allow Access…</span> there (or <span class="path">Allow…</span> in the panel, or the <span class="path">Grant…</span> item in the menu bar). It clears the old build's entry so macOS asks again. From macOS 27.3, it clears the entry and opens the setting, where you add Lightswitch as you did the first time. If you build from source, a "Lightswitch Dev" code signing certificate in Keychain Access makes the permission stick across rebuilds.</p>
+          <p>macOS ties the permission to the exact build of the app, and each version is a new build. Lightswitch opens its welcome window when it starts without access: click <span class="path">Allow Access…</span> there (or <span class="path">Allow…</span> in the panel, or the <span class="path">Grant…</span> item in the menu bar). It clears the old build's entry so macOS asks again. From macOS 27.3, it clears the entry and opens the setting, where you add Lightswitch as you did the first time. If you use <span class="path">Websites you visit</span>, turn on your browser under Files &amp; Folders again too. If you build from source, a "Lightswitch Dev" code signing certificate in Keychain Access makes the permission stick across rebuilds.</p>
         </details>
         <details>
           <summary>Something isn't working. How do I report it?</summary>

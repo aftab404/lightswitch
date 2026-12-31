@@ -74,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // Not in demo recordings, whose sample rows stand in for windows of real apps.
         model.onCloseWindow = { [weak self] item in self?.close(item) }
         model.onCloseTab = { [weak self] tab in self?.close(tab) }
+        model.onRemovePage = { BrowserHistory.remove($0) }
         model.onQuit = { pid in
             if NSRunningApplication(processIdentifier: pid)?.terminate() != true { NSSound.beep() }
         }
