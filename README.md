@@ -6,7 +6,7 @@
 
 ![Lightswitch: type a few letters to jump to a window or a browser tab or to open an app, and ⌘Space Return to flip back](media/lightswitch-demo.gif)
 
-Spotlight-style fuzzy window switcher for macOS and Windows that finds browser tabs and opens apps too. Press ⌘Space (or a shortcut you pick) and start typing a window title, browser tab or app name. Tabs open in Chrome, Safari, Brave, Dia (beta), Edge, Vivaldi and Chromium are listed too (on the Mac, once you attach the browser in Setup; on Windows in Chrome, Edge, Brave and Firefox), each browser window as its tabs, and typing matches them on their title or, on the Mac, their address. Installed apps that aren't running yet are listed under Applications, below the matching windows and tabs. Tab / Shift-Tab (or ↓/↑, ⌘J/⌘K) move the selection, Return jumps to that window or tab or opens that app, ⌘P pins the selected row to the top and ⌘1 to ⌘9 jump to a row by its number, ⌘W closes the selected window or tab, ⌘M minimizes its window, ⌘H hides its app, ⌘Q quits it, and Esc clears the query or closes the panel. On the Mac, the websites you visit can be listed too, below the apps, and the last two rows search Google for what you typed or ask ChatGPT.
+Spotlight-style fuzzy window switcher for macOS and Windows that finds browser tabs and opens apps too. Press ⌘Space (or a shortcut you pick) and start typing a window title, browser tab or app name. Tabs open in Chrome, Safari, Brave, Dia (beta), Edge, Vivaldi and Chromium are listed too (on the Mac, once you attach the browser; on Windows in Chrome, Edge, Brave and Firefox), each browser window as its tabs, and typing matches them on their title or, on the Mac, their address. Installed apps that aren't running yet are listed under Applications, below the matching windows and tabs. Tab / Shift-Tab (or ↓/↑, ⌘J/⌘K) move the selection, Return jumps to that window or tab or opens that app, ⌘P pins the selected row to the top and ⌘1 to ⌘9 jump to a row by its number, ⌘W closes the selected window or tab, ⌘M minimizes its window, ⌘H hides its app, ⌘Q quits it, and Esc clears the query or closes the panel. On the Mac, the websites you visit can be listed too, below the apps, and the last two rows search Google for what you typed or ask ChatGPT.
 
 On Windows the shortcut is Alt+Space, and Alt or Ctrl does what ⌘ does. The rest of this page is about the Mac app; [windows/README.md](windows/README.md) has what's different on Windows.
 
@@ -40,7 +40,7 @@ Either way, the app runs as a menu bar item and starts at login once it's in an 
 
 ## One-time setup
 
-The first time Lightswitch starts, its welcome window takes you through these steps and ticks each one off as it's done. You can open it again with **Setup…** from the menu bar icon.
+The first time Lightswitch starts, its welcome window takes you through these steps, a page each, and ticks them off as they're done. To change something later, **Settings…** in the menu bar icon has all of it on one page.
 
 1. **Permission to see your windows:** click **Allow Access…**. macOS only lets apps read window titles and raise windows through one permission, which it has renamed twice. You'll find it in System Settings → Privacy & Security:
    - **Accessibility** (up to macOS 26) or **Device Control and Data Access** (macOS 27.0 to 27.2): switch on Lightswitch.

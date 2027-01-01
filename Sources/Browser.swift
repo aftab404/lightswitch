@@ -1,6 +1,6 @@
 import AppKit
 
-/// A browser Lightswitch can be attached to. Until the user attaches it in Setup, nothing of it is read: its windows are
+/// A browser Lightswitch can be attached to. Until the user attaches it in the setup or the settings, nothing of it is read: its windows are
 /// listed like any other app's. What they turned on there is all that's saved. Whether macOS allows it is asked every time,
 /// since that's gone after each update.
 struct Browser: Identifiable {

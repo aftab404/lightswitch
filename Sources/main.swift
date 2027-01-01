@@ -450,9 +450,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         permissionItem.target = self
         menu.addItem(permissionItem)
 
-        let setupItem = NSMenuItem(title: "Setup…", action: #selector(showWelcome), keyEquivalent: "")
-        setupItem.target = self
-        menu.addItem(setupItem)
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(showWelcome), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
 
         let changeItem = NSMenuItem(title: "Change Shortcut…", action: #selector(changeShortcut), keyEquivalent: "")
         changeItem.target = self
@@ -484,7 +484,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         showItem.keyEquivalentModifierMask = shortcut.modifierFlags
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         let notice = Accessibility.notice
-        permissionItem.isHidden = notice == nil || notice == .partial // the panel and Setup say when it's partial
+        permissionItem.isHidden = notice == nil || notice == .partial // the panel and the settings say when it's partial
         permissionItem.title = notice == .relaunch ? "Relaunch to Finish Changing Access" : Permission.current.menuTitle
         updatesItem.title = Updates.isChecking ? "Checking for Updates…" : "Check for Updates…"
     }
