@@ -327,7 +327,7 @@ enum WindowList {
         // The panel never activates Lightswitch, so the frontmost app is still the one you're in.
         let frontmost = NSWorkspace.shared.frontmostApplication.flatMap { $0.processIdentifier == getpid() ? nil : $0 }
         if let frontmost { watchWindows(of: frontmost) } // in case that failed when it was activated
-        let readsTab = frontmost.map(BrowserTabs.isBrowser) ?? false
+        let readsTab = frontmost.map(BrowserTabs.reads) ?? false
         let visited = history
         let access = Accessibility.access
         let readable = frontmost.flatMap { Accessibility.allows($0.bundleIdentifier, given: access) ? $0 : nil }
@@ -766,7 +766,7 @@ extension WindowList {
             pendingVisit = nil
             guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid(),
                   Accessibility.allows(app.bundleIdentifier),
-                  let visit = windowYoureIn(of: app.processIdentifier, readsTab: BrowserTabs.isBrowser(app)) else { return }
+                  let visit = windowYoureIn(of: app.processIdentifier, readsTab: BrowserTabs.reads(app)) else { return }
             remember(visit)
         }
         pendingVisit = work

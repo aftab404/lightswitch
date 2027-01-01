@@ -122,9 +122,25 @@ final class WelcomeModel: ObservableObject {
     }
 
     struct BrowserRow: Identifiable {
-        let browser: BrowserTabs.Browser
-        var access: Access
-        var id: pid_t { browser.pid }
+        let browser: Browser
+        var isAttached: Bool
+        /// What's turned on, which it only counts if it's attached.
+        var tabs: Bool, websites: Bool
+        /// nil while it isn't running: macOS can't be asked about its tabs then.
+        var pid: pid_t?
+        var tabsAccess = Access.checking
+        /// nil until it's known.
+        var historyIsReadable: Bool?
+        var id: String { browser.id }
+
+        /// What's still to be allowed in macOS. One at a time, the tabs first.
+        var missing: Browser.Feature? {
+            guard isAttached else { return nil }
+            if tabs, pid != nil, ![.allowed, .checking].contains(tabsAccess) { return .tabs }
+            return websites && historyIsReadable == false ? .websites : nil
+        }
+
+        var isDone: Bool { missing == nil && !(tabs && pid != nil && tabsAccess == .checking) && !(websites && historyIsReadable == nil) }
     }
 
     /// The usual choice for keeping Spotlight on ⌘Space.
@@ -146,13 +162,8 @@ final class WelcomeModel: ObservableObject {
     @Published private(set) var shortcutOwner: (section: String, name: String)?
     @Published private(set) var canUseAlternative = false
     @Published private(set) var shortcutProblem: String?
-    /// The supported browsers that are running.
+    /// The browsers on this Mac.
     @Published private(set) var browsers: [BrowserRow] = []
-    @Published private(set) var searchesTabs = BrowserTabs.isOn
-    @Published private(set) var suggestsWebsites = BrowserHistory.isOn
-    /// The browser they're from. nil if the default one isn't one Lightswitch can read the history of.
-    @Published private(set) var historyBrowser: String?
-    @Published private(set) var historyIsReadable = false
     @Published private(set) var hasOpenedSwitcher = false
     /// nil while Lightswitch isn't in an Applications folder, the only place it opens at login from.
     @Published private(set) var opensAtLogin: Bool?
@@ -174,20 +185,19 @@ final class WelcomeModel: ObservableObject {
     private let permission = Permission.current
     private var grantedAccess = Permission.Access.nothing
     /// Browsers with a permission check in flight.
-    private var checking: Set<pid_t> = []
+    private var checking: Set<String> = []
 
     /// The first of the steps Lightswitch can't do without that's still to do. Its button is the prominent one.
     var nextStep: Int? { access == .nothing || needsRelaunch ? 1 : !shortcutIsReady ? 2 : nil }
     var hasAllAccess: Bool { access == .allApps && !needsRelaunch }
-    var browsersAreDone: Bool { searchesTabs && !browsers.isEmpty && browsers.allSatisfy { $0.access == .allowed } }
-    var websitesAreDone: Bool { suggestsWebsites && historyIsReadable }
-    var isAsking: Bool { browsers.contains { $0.access == .asking } }
+    var browsersAreDone: Bool { browsers.contains(where: \.isAttached) && browsers.allSatisfy { $0.isDone || !$0.isAttached } }
+    var isAsking: Bool { browsers.contains { $0.tabsAccess == .asking } }
 
     func prepareForShow(greeting: Greeting) {
         self.greeting = greeting
         hasAskedForAccess = false
         hasOpenedSwitcher = false
-        historyIsReadable = false
+        browsers = Browser.installed.map(row)
         shortcutProblem = nil
         opensAtLogin = loginItemState()
         refresh(announcing: false)
@@ -196,7 +206,7 @@ final class WelcomeModel: ObservableObject {
 
     /// Reads what may have changed outside the window. Called every second while it's open.
     func refresh(announcing: Bool = true) {
-        let hadAccess = grantedAccess, wasReady = shortcutIsReady, hadWebsites = websitesAreDone
+        let hadAccess = grantedAccess, wasReady = shortcutIsReady
         needsRelaunch = Accessibility.notice == .relaunch
         access = Accessibility.access
         grantedAccess = Accessibility.grantedAccess
@@ -206,11 +216,9 @@ final class WelcomeModel: ObservableObject {
         shortcutIsReady = !isShortcutTaken && isShortcutRegistered()
         canUseAlternative = shortcut != Self.alternative && !Self.alternative.isTakenBySystem
         if shortcutIsReady { shortcutProblem = nil }
-        updateBrowserList()
-        checkHistory()
+        for row in browsers { check(row, all: !announcing) }
         // With access to some apps only, the user may still be choosing more.
-        if announcing && ((grantedAccess == .allApps && hadAccess != .allApps) || (shortcutIsReady && !wasReady)
-            || (websitesAreDone && !hadWebsites)) {
+        if announcing && ((grantedAccess == .allApps && hadAccess != .allApps) || (shortcutIsReady && !wasReady)) {
             onStepDoneElsewhere()
         }
     }
@@ -251,24 +259,31 @@ final class WelcomeModel: ObservableObject {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!)
     }
 
-    /// Shows macOS's prompt for letting Lightswitch control the browser.
-    func ask(_ pid: pid_t) {
-        setAccess(.asking, of: pid)
+    /// Turns on everything the browser has, and shows macOS's prompt for its tabs if it's running.
+    func attach(_ browser: Browser) {
+        browser.attach()
+        changed(browser)
+        ask(browser.id)
+    }
+
+    func detach(_ browser: Browser) {
+        browser.detach()
+        changed(browser)
+    }
+
+    func turn(_ feature: Browser.Feature, on: Bool, in browser: Browser) {
+        browser.turn(feature, on: on)
+        changed(browser)
+        if feature == .tabs, on { ask(browser.id) }
+    }
+
+    /// Shows macOS's prompt for letting Lightswitch control the browser, if it hasn't been answered.
+    func ask(_ id: String) {
+        guard let pid = browsers.first(where: { $0.id == id })?.pid else { return }
+        update(id) { $0.tabsAccess = .asking }
         BrowserTabs.permission(of: pid, ask: true) { [weak self] permission in
-            self?.setAccess(Access(permission), of: pid)
+            self?.update(id) { $0.tabsAccess = Access(permission) }
         }
-    }
-
-    func setSearchesTabs(_ on: Bool) {
-        BrowserTabs.isOn = on
-        searchesTabs = on
-        if on { checkBrowsers() }
-    }
-
-    func setSuggestsWebsites(_ on: Bool) {
-        BrowserHistory.isOn = on
-        suggestsWebsites = on
-        checkHistory()
     }
 
     func openFilesAndFoldersSettings() {
@@ -286,43 +301,58 @@ final class WelcomeModel: ObservableObject {
 
     // MARK: Browsers
 
-    private func checkHistory() {
-        let browser = BrowserHistory.browser
-        historyBrowser = browser?.name
-        let wasReadable = historyIsReadable
-        historyIsReadable = suggestsWebsites && (wasReadable || browser.map(BrowserHistory.isReadable) == true)
-        if historyIsReadable, !wasReadable { BrowserHistory.refreshIfChanged() }
-    }
-
-    /// Checks every listed browser again, without prompting.
+    /// Checks every attached browser again, without prompting.
     func checkBrowsers() {
-        updateBrowserList()
-        for row in browsers where row.access != .asking { check(row.id) }
+        for row in browsers { check(row, all: true) }
     }
 
-    private func updateBrowserList() {
-        let running = BrowserTabs.running
-        guard running.map(\.pid) != browsers.map(\.id) else { return }
-        browsers = running.map { browser in
-            browsers.first { $0.id == browser.pid } ?? BrowserRow(browser: browser, access: .checking)
+    private func row(for browser: Browser) -> BrowserRow {
+        BrowserRow(browser: browser, isAttached: browser.isAttached, tabs: Browser.isOn(.tabs, in: browser.id),
+                   websites: Browser.isOn(.websites, in: browser.id), pid: pid(of: browser))
+    }
+
+    private func pid(of browser: Browser) -> pid_t? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: browser.id).first { !$0.isTerminated }?.processIdentifier
+    }
+
+    private func update(_ id: String, _ change: (inout BrowserRow) -> Void) {
+        guard let index = browsers.firstIndex(where: { $0.id == id }) else { return }
+        change(&browsers[index])
+    }
+
+    /// After something was turned on or off.
+    private func changed(_ browser: Browser) {
+        update(browser.id) {
+            let old = $0
+            $0 = row(for: browser)
+            ($0.tabsAccess, $0.historyIsReadable) = (old.tabsAccess, old.historyIsReadable)
         }
-        for row in browsers where row.access == .checking { check(row.id) }
+        BrowserHistory.refresh()
+        if let row = browsers.first(where: { $0.id == browser.id }) { check(row, all: true) }
     }
 
-    private func check(_ pid: pid_t) {
-        guard checking.insert(pid).inserted else { return }
-        BrowserTabs.permission(of: pid, ask: false) { [weak self] permission in
-            guard let self else { return }
-            self.checking.remove(pid)
-            // A check that started before the user clicked Allow… mustn't hide the prompt's progress.
-            guard self.browsers.first(where: { $0.id == pid })?.access != .asking else { return }
-            self.setAccess(Access(permission), of: pid)
+    /// Finds out what macOS allows in the browser. Without `all`, only what it didn't before, or if the browser was opened.
+    private func check(_ row: BrowserRow, all: Bool) {
+        guard row.isAttached else { return }
+        let id = row.id, pid = pid(of: row.browser)
+        if pid != row.pid { update(id) { ($0.pid, $0.tabsAccess) = (pid, .checking) } }
+        // One that started before the user clicked Allow… mustn't hide the prompt's progress.
+        if row.tabs, let pid, row.tabsAccess != .asking, all || pid != row.pid || row.tabsAccess == .checking, checking.insert(id).inserted {
+            BrowserTabs.permission(of: pid, ask: false) { [weak self] permission in
+                self?.checking.remove(id)
+                self?.update(id) { if $0.tabsAccess != .asking { $0.tabsAccess = Access(permission) } }
+            }
         }
-    }
-
-    private func setAccess(_ access: Access, of pid: pid_t) {
-        guard let index = browsers.firstIndex(where: { $0.id == pid }) else { return }
-        browsers[index].access = access
+        if row.websites, all || row.historyIsReadable != true, checking.insert(id + " history").inserted {
+            BrowserHistory.checkAccess(to: row.browser) { [weak self] isReadable in
+                self?.checking.remove(id + " history")
+                guard isReadable != row.historyIsReadable else { return }
+                self?.update(id) { $0.historyIsReadable = isReadable }
+                guard isReadable else { return }
+                BrowserHistory.refresh()
+                if !all { self?.onStepDoneElsewhere() } // turned on in System Settings
+            }
+        }
     }
 
     // MARK: Text
@@ -384,23 +414,10 @@ final class WelcomeModel: ObservableObject {
     }
 
     var browsersDetail: String {
-        guard searchesTabs else { return "Off. Browser windows are still listed, by the page they show." }
-        return browsers.isEmpty
-            ? "Lightswitch can search the tabs of Chrome, Safari, Brave, Arc, Dia, Edge, Vivaldi and Chromium. None is running right now; "
-                + "the first time you open Lightswitch with one running, macOS asks whether it may read its tabs."
-            : "Search the tabs open in your browsers, too. macOS asks once for each browser."
-    }
-
-    var websitesDetail: String {
-        guard let historyBrowser else { return "This works when Chrome, Edge, Brave, Vivaldi or Chromium is your default browser." }
-        guard suggestsWebsites else {
-            return "Off. Turn it on to find the websites you visit by a few letters, as in \(historyBrowser)'s address bar."
-        }
-        return historyIsReadable
-            ? "Lightswitch looks through \(historyBrowser)'s history when you open it. It keeps no copy, and what it reads never "
-                + "leaves your Mac. Private windows aren't in there."
-            : "macOS doesn't let Lightswitch read \(historyBrowser)'s history yet. In System Settings, click Lightswitch under Files "
-                + "& Folders and turn on \(historyBrowser)."
+        browsers.isEmpty
+            ? "Lightswitch works with Chrome, Safari, Brave, Dia, Edge, Vivaldi and Chromium. None is on this Mac."
+            : "Attach a browser to find its open tabs and the websites you visit. Lightswitch then reads its tabs and history when "
+                + "you open it. It keeps no copy, and what it reads never leaves your Mac."
     }
 }
 
@@ -437,8 +454,6 @@ struct WelcomeView: View {
             shortcutStep
             Divider().padding(.leading, 38)
             browsersStep
-            Divider().padding(.leading, 38)
-            websitesStep
             Divider().padding(.leading, 38)
             tryStep
         }
@@ -531,45 +546,19 @@ struct WelcomeView: View {
     }
 
     private var browsersStep: some View {
-        Step(number: 3, title: "Browser tabs", isDone: model.browsersAreDone, accessory: {
-            Spacer()
-            Toggle("Search browser tabs", isOn: Binding(get: { model.searchesTabs }, set: { model.setSearchesTabs($0) }))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .labelsHidden()
-        }) {
+        Step(number: 3, title: "Browsers", isDone: model.browsersAreDone) {
             Detail(model.browsersDetail)
-            if model.searchesTabs, !model.browsers.isEmpty {
-                VStack(spacing: 6) {
-                    ForEach(model.browsers) { row in
-                        BrowserRowView(row: row, model: model)
-                    }
+            VStack(spacing: 10) {
+                ForEach(model.browsers) { row in
+                    BrowserRowView(row: row, model: model)
                 }
-                .padding(.top, 2)
             }
-        }
-    }
-
-    private var websitesStep: some View {
-        Step(number: 4, title: "Websites you visit", isDone: model.websitesAreDone, accessory: {
-            Spacer()
-            Toggle("Suggest websites you visit", isOn: Binding(get: { model.suggestsWebsites }, set: { model.setSuggestsWebsites($0) }))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .labelsHidden()
-                .disabled(model.historyBrowser == nil && !model.suggestsWebsites)
-        }) {
-            Detail(model.websitesDetail)
-            if model.suggestsWebsites, model.historyBrowser != nil, !model.historyIsReadable {
-                Button("Open Settings…") { model.openFilesAndFoldersSettings() }
-                    .controlSize(.small)
-                    .padding(.top, 2)
-            }
+            .padding(.top, 4)
         }
     }
 
     private var tryStep: some View {
-        Step(number: 5, title: "Try it", isDone: model.hasOpenedSwitcher) {
+        Step(number: 4, title: "Try it", isDone: model.hasOpenedSwitcher) {
             let keys = Text(model.shortcut.description).fontWeight(.semibold).foregroundStyle(.primary)
             if model.hasOpenedSwitcher {
                 Detail("That's it. Tab or the arrow keys pick a row, Return takes you there and Esc closes the panel.")
@@ -704,39 +693,67 @@ private struct BrowserRowView: View {
     let row: WelcomeModel.BrowserRow
     @ObservedObject var model: WelcomeModel
 
+    private var browser: Browser { row.browser }
+
     var body: some View {
-        HStack(spacing: 8) {
-            Image(nsImage: row.browser.icon ?? NSWorkspace.shared.icon(for: .applicationBundle))
+        HStack(alignment: .top, spacing: 8) {
+            Image(nsImage: browser.icon)
                 .resizable()
                 .interpolation(.high)
                 .frame(width: 20, height: 20)
-            Text(row.browser.name)
-                .font(.system(size: 13))
-            Spacer(minLength: 8)
-            switch row.access {
-            case .checking:
-                EmptyView()
-            case .notAsked:
-                Button("Allow…") { model.ask(row.id) }
-                    .controlSize(.small)
-                    .disabled(model.isAsking)
-            case .asking:
-                ProgressView().controlSize(.small)
-                Text("Waiting for your answer")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            case .allowed:
-                Label("Allowed", systemImage: "checkmark")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.green)
-            case .denied:
-                Text("Not allowed")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                Button("Open Settings…") { model.openAutomationSettings() }
-                    .controlSize(.small)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(browser.name)
+                    .font(.system(size: 13))
+                    .frame(minHeight: 20)
+                if row.isAttached {
+                    HStack(spacing: 16) {
+                        toggle(.tabs, "Tabs", isOn: row.tabs)
+                        if browser.features.contains(.websites) { toggle(.websites, "History", isOn: row.websites) }
+                    }
+                    missing
+                }
             }
+            Spacer(minLength: 8)
+            Button(row.isAttached ? "Detach" : "Attach") { row.isAttached ? model.detach(browser) : model.attach(browser) }
+                .controlSize(.small)
+                .accessibilityLabel("\(row.isAttached ? "Detach" : "Attach") \(browser.name)")
         }
-        .frame(minHeight: 22)
+    }
+
+    private func toggle(_ feature: Browser.Feature, _ title: String, isOn: Bool) -> some View {
+        Toggle(title, isOn: Binding(get: { isOn }, set: { model.turn(feature, on: $0, in: browser) }))
+            .toggleStyle(.checkbox)
+            .font(.system(size: 12))
+            .accessibilityLabel("\(title) in \(browser.name)")
+    }
+
+    /// What's left to do in macOS, which is everything after each update.
+    @ViewBuilder private var missing: some View {
+        switch row.missing {
+        case .tabs where row.tabsAccess == .asking:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Detail("Waiting for your answer")
+            }
+        case .tabs where row.tabsAccess == .denied:
+            step("Tabs: turn on \(browser.name) under Automation → Lightswitch.", "Open Settings…") { model.openAutomationSettings() }
+        case .tabs:
+            step("Tabs: macOS asks whether Lightswitch may read them.", "Allow…") { model.ask(browser.id) }
+                .disabled(model.isAsking)
+        case .websites:
+            step("History: click Lightswitch under Files & Folders and turn on \(browser.name).", "Open Settings…") { model.openFilesAndFoldersSettings() }
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private func step(_ text: String, _ button: String, action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Detail(text)
+            Button(button, action: action)
+                .controlSize(.small)
+                .accessibilityLabel("\(button) \(browser.name)")
+        }
     }
 }

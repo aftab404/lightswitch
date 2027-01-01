@@ -2,11 +2,13 @@ import AppKit
 import CryptoKit
 import SQLite3
 
-/// The pages visited most in the default browser, which its address bar suggests too. They're read from its history when the
-/// panel opens, if the user turned that on, and only ever kept in memory. Its state is only touched on the main thread.
+/// The pages visited most in the attached browsers, which their address bars suggest too. They're read from their histories
+/// when the panel opens, if that's turned on, and only ever kept in memory. Its state is only touched on the main thread.
 enum BrowserHistory {
     struct Page {
         let url: URL
+        /// Whose history it's in, which is where it opens.
+        let browser: Browser?
         let title: String
         let address: String
         /// How likely it's the one that's wanted, before anything is typed.
@@ -17,9 +19,10 @@ enum BrowserHistory {
         fileprivate let topLevelDomain: Range<Int>?
         fileprivate let domainLength: Int
 
-        init(url: URL, title: String, score: Double, lastVisit: Date = .distantPast) {
+        init(url: URL, title: String, score: Double, lastVisit: Date = .distantPast, browser: Browser? = nil) {
             let address = PageAddress(url.absoluteString)
             self.url = url
+            self.browser = browser
             self.address = address.text
             self.title = title.isEmpty ? address.text : title
             self.score = score
@@ -31,89 +34,75 @@ enum BrowserHistory {
         }
     }
 
-    struct Browser {
-        let name: String
-        fileprivate let folder: URL
-    }
-
-    /// Called after its pages were read.
+    /// Called after a browser's pages were read.
     static var onUpdate: @MainActor () -> Void = {}
-    /// The likeliest first.
+    /// Every browser's, the likeliest first.
     private(set) static var pages: [Page] = []
-    private static var lastRead: Date?
-    private static var isReading = false
+    /// What was read from each browser, by bundle ID, and when its history had last changed then.
+    private static var histories: [String: (changed: Date?, pages: [Page])] = [:] {
+        didSet { pages = merged(histories.values.map(\.pages)) }
+    }
+    private static var reading: Set<String> = []
     /// The likeliest ones have about everything that's searched for, and each costs time with every letter typed.
     private static let maxPages = 2000
 
-    private static let isOnKey = "suggestsWebsites"
-
-    /// Off unless the user turns it on in Setup.
-    static var isOn: Bool {
-        get { UserDefaults.standard.bool(forKey: isOnKey) }
-        set {
-            UserDefaults.standard.set(newValue, forKey: isOnKey)
-            lastRead = nil
-            if newValue { refreshIfChanged() } else { pages = [] }
+    /// Whether macOS lets Lightswitch read a browser's. From macOS 27 that takes a switch in System Settings, which lists
+    /// Lightswitch once it has tried. Calls back on the main thread.
+    static func checkAccess(to browser: Browser, completion: @escaping @MainActor (Bool) -> Void) {
+        Accessibility.clearOldDataEntry()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let file = historyFile(of: browser).map { open($0.path, O_RDONLY) } ?? -1
+            if file >= 0 { close(file) }
+            DispatchQueue.main.async { completion(file >= 0) }
         }
     }
 
-    /// The default browser, which is where pages open too. nil if its history isn't kept the way Chrome does.
-    static var browser: Browser? {
-        guard let app = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!),
-              let id = Bundle(url: app)?.bundleIdentifier, let folder = folders[id] else { return nil }
-        let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return Browser(name: app.deletingPathExtension().lastPathComponent, folder: support.appendingPathComponent(folder))
-    }
-
-    private static let folders = [
-        "com.google.Chrome": "Google/Chrome", "com.brave.Browser": "BraveSoftware/Brave-Browser", "com.microsoft.edgemac": "Microsoft Edge",
-        "com.vivaldi.Vivaldi": "Vivaldi", "org.chromium.Chromium": "Chromium",
-    ]
-
-    /// Whether macOS lets Lightswitch read it. From macOS 27 that takes a switch in System Settings, which lists
-    /// Lightswitch once it has tried.
-    static func isReadable(_ browser: Browser) -> Bool {
-        Accessibility.clearOldDataEntry()
-        let file = open(historyFile(of: browser).path, O_RDONLY)
-        if file >= 0 { close(file) }
-        return file >= 0
-    }
-
     /// The one of the profile that was used last, where pages open.
-    private static func historyFile(of browser: Browser) -> URL {
+    private static func historyFile(of browser: Browser) -> URL? {
+        guard let folder = Browser.known[browser.id]?.history else { return nil }
+        let profiles = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/\(folder)")
         struct State: Decodable {
             struct Profile: Decodable { let last_used: String? }
             let profile: Profile?
         }
-        let state = (try? Data(contentsOf: browser.folder.appendingPathComponent("Local State"))).flatMap { try? JSONDecoder().decode(State.self, from: $0) }
+        let state = (try? Data(contentsOf: profiles.appendingPathComponent("Local State"))).flatMap { try? JSONDecoder().decode(State.self, from: $0) }
         let profile = state?.profile?.last_used.flatMap { $0.isEmpty ? nil : $0 } ?? "Default"
-        return browser.folder.appendingPathComponent(profile).appendingPathComponent("History")
+        return profiles.appendingPathComponent(profile).appendingPathComponent("History")
     }
 
-    /// Reads it in the background, if it changed since the last time.
-    static func refreshIfChanged() {
-        guard isOn, !isReading, let browser else { return }
-        Accessibility.clearOldDataEntry()
-        isReading = true
-        let last = lastRead
-        DispatchQueue.global(qos: .userInitiated).async {
-            let file = historyFile(of: browser)
-            let changed = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
-            let read = changed != nil && changed == last ? nil : read(file)
-            DispatchQueue.main.async {
-                isReading = false
-                // Turned off meanwhile. Or it couldn't be read, maybe because the browser was just writing it: next time, then.
-                guard isOn, let read else { return }
-                lastRead = changed
-                let removed = removed
-                pages = removed.isEmpty ? read : read.filter { !isRemoved($0, in: removed) }
-                onUpdate()
+    /// Reads the ones that changed since the last time, in the background, and lets go of the ones that were turned off.
+    static func refresh() {
+        let browsers = Browser.with(.websites)
+        let on = Set(browsers.map(\.id))
+        if !on.isSuperset(of: histories.keys) { histories = histories.filter { on.contains($0.key) } }
+        if !browsers.isEmpty { Accessibility.clearOldDataEntry() }
+        for browser in browsers where reading.insert(browser.id).inserted {
+            let last = histories[browser.id]?.changed
+            DispatchQueue.global(qos: .userInitiated).async {
+                let file = historyFile(of: browser)
+                let changed = file.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date }
+                let read = changed != nil && changed == last ? nil : file.flatMap { read($0, of: browser) }
+                DispatchQueue.main.async {
+                    reading.remove(browser.id)
+                    // Turned off meanwhile. Or it couldn't be read, maybe because the browser was just writing it: next time, then.
+                    guard Browser.isOn(.websites, in: browser.id), let read else { return }
+                    let removed = removed
+                    histories[browser.id] = (changed, removed.isEmpty ? read : read.filter { !isRemoved($0, in: removed) })
+                    onUpdate()
+                }
             }
         }
     }
 
+    /// The likeliest of all browsers' pages. One that's in several opens in the browser it's visited most in.
+    static func merged(_ histories: [[Page]]) -> [Page] {
+        guard histories.count > 1 else { return histories.first ?? [] }
+        var seen: Set<URL> = []
+        return Array(histories.joined().sorted { $0.score > $1.score }.filter { seen.insert($0.url).inserted }.prefix(maxPages))
+    }
+
     /// The pages in a history file, or nil if it can't be read.
-    static func read(_ file: URL, now: Date = Date()) -> [Page]? {
+    static func read(_ file: URL, of browser: Browser? = nil, now: Date = Date()) -> [Page]? {
         var database: OpaquePointer?
         defer { sqlite3_close(database) }
         // The browser keeps it locked. "Immutable" reads it regardless, and never writes anything next to it.
@@ -149,7 +138,7 @@ enum BrowserHistory {
         var places: [String: Int] = [:]
         var pages: [Page] = []
         for (url, title, score, lastVisit) in found.sorted(by: { $0.score > $1.score }) where pages.count < maxPages {
-            let page = Page(url: url, title: title, score: score, lastVisit: lastVisit)
+            let page = Page(url: url, title: title, score: score, lastVisit: lastVisit, browser: browser)
             if let place = places["\(page.address)\n\(page.title)"] {
                 pages[place].lastVisit = max(pages[place].lastVisit, lastVisit)
             } else {
@@ -176,7 +165,7 @@ enum BrowserHistory {
     /// Doesn't suggest the page any more, until it's visited again. The browser's own history stays as it is.
     static func remove(_ url: URL) {
         removed[fingerprint(of: url)] = Date()
-        pages.removeAll { $0.url == url }
+        histories = histories.mapValues { ($0.changed, $0.pages.filter { $0.url != url }) }
     }
 
     static func isRemoved(_ page: Page, in removed: [String: Date]) -> Bool {

@@ -78,6 +78,23 @@ func isRemoved(daysAgo: Double) -> Bool { BrowserHistory.isRemoved(youtube, in: 
 check("it's back once it was visited again", [isRemoved(daysAgo: 0), isRemoved(daysAgo: 0.9), isRemoved(daysAgo: 1.1)], [true, true, false])
 check("and never gone if it wasn't removed", BrowserHistory.isRemoved(youtube, in: [inbox: Date()]), false)
 
+// Two browsers' histories.
+let site = URL(string: "https://linear.app/")!
+func page(_ url: URL, _ title: String, _ score: Double) -> BrowserHistory.Page { .init(url: url, title: title, score: score) }
+check("a page in both is listed once, as where it's visited most", BrowserHistory.merged([[page(site, "rarely", 2), page(youtube.url, "YouTube", 1)], [page(site, "often", 9)]]).map(\.title), ["often", "YouTube"])
+check("one history stays as it is", BrowserHistory.merged([pages]).count, pages.count)
+
+// MARK: Attached browsers
+
+// Updating from 1.3 keeps what was on. Nothing is read from or saved in the preferences here.
+let chrome = "com.google.Chrome", safari = "com.apple.Safari"
+func carried(tabs: Bool, websites: Bool, default id: String) -> [String: [String]] { Browser.carriedOver(installed: [chrome, safari], default: id, tabs: tabs, websites: websites) }
+check("tabs stay on in every browser", carried(tabs: true, websites: false, default: chrome), [chrome: ["tabs"], safari: ["tabs"]])
+check("websites only in the default one", carried(tabs: true, websites: true, default: chrome), [chrome: ["tabs", "websites"], safari: ["tabs"]])
+check("which can be one without", carried(tabs: true, websites: true, default: safari), [chrome: ["tabs"], safari: ["tabs"]])
+check("tabs turned off stay off", carried(tabs: false, websites: true, default: chrome), [chrome: ["websites"]])
+check("with nothing on, nothing is attached", carried(tabs: false, websites: false, default: chrome), [:])
+
 // MARK: The list
 
 MainActor.assumeIsolated {
@@ -85,7 +102,7 @@ MainActor.assumeIsolated {
     let model = SwitcherModel()
     let window = WindowItem(id: "w0", pid: 100, appName: "Notes", title: "Q4 roadmap", element: AXUIElementCreateApplication(getpid()), isMinimized: false, isAppHidden: false)
     var opened: [String] = []
-    model.onOpenPage = { opened.append($0.absoluteString) }
+    model.onOpenPage = { page, _ in opened.append(page.absoluteString) }
     @MainActor func titles() -> [String] { model.results.map(\.title) }
     let google = "https://www.google.com/search?q="
     let enter = #selector(NSResponder.insertNewline(_:))

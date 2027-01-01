@@ -122,7 +122,7 @@ struct BrowserTab {
     /// current tab's position, from 1.
     static func samples(pid: pid_t, browserName: String, icon: NSImage?, windowOrder: Int,
                         tabs: [(title: String, url: String)], active: Int, ids: [String] = []) -> [BrowserTab] {
-        let browser = RunningBrowser(pid: pid, name: browserName, icon: icon, bundleURL: nil, family: .safari)
+        let browser = RunningBrowser(pid: pid, bundleID: "", name: browserName, icon: icon, bundleURL: nil, family: .safari)
         let window = ListedWindow(ref: .index(windowOrder), name: tabs[active - 1].title, activeTab: active, tabs: tabs, tabIDs: ids)
         return tabs.enumerated().map { offset, tab in
             BrowserTab(browser: browser, dialect: .safari, window: window, windowOrder: windowOrder,
@@ -180,29 +180,9 @@ enum BrowserTabs {
     /// Called on the main thread after each read of a browser's tabs, with nil if they couldn't be read.
     static var onUpdate: @MainActor (_ pid: pid_t, _ tabs: [BrowserTab]?) -> Void = { _, _ in }
 
-    private static let offKey = "browserTabsTurnedOff"
-    /// Whether tabs are read, which the switch in the welcome window decides. While it's off browsers are listed by their
-    /// windows, and macOS has nothing to ask about them.
-    static var isOn: Bool {
-        get { !UserDefaults.standard.bool(forKey: offKey) }
-        set { UserDefaults.standard.set(!newValue, forKey: offKey) }
-    }
-
-    private static let dia = "company.thebrowser.dia"
-    private static let browsers: [String: Family] = [
-        "com.google.Chrome": .chromium,
-        "com.brave.Browser": .chromium,
-        "com.microsoft.edgemac": .chromium,
-        "com.vivaldi.Vivaldi": .chromium,
-        "org.chromium.Chromium": .chromium,
-        "company.thebrowser.Browser": .arc,
-        dia: .dia,
-        "com.apple.Safari": .safari,
-    ]
-
-    /// Whether `app` is one of the browsers whose tabs Lightswitch can read.
-    static func isBrowser(_ app: NSRunningApplication) -> Bool {
-        app.bundleIdentifier.map { browsers[$0] != nil } ?? false
+    /// Whether `app` is one of the browsers whose tabs Lightswitch reads.
+    static func reads(_ app: NSRunningApplication) -> Bool {
+        app.bundleIdentifier.map { Browser.isOn(.tabs, in: $0) } ?? false
     }
 
     private static var reading: Set<pid_t> = []
@@ -215,13 +195,12 @@ enum BrowserTabs {
     }
 
 
-    /// Starts reading the tabs of every supported browser that's running, unless a read of it is still going.
+    /// Starts reading the tabs of every running browser they're turned on for, unless a read of it is still going.
     /// Without `askingPermission`, a browser the user hasn't been asked about yet is skipped rather than prompted for.
     /// Returns the browsers being read, each of which will call `onUpdate`.
     @discardableResult
     static func refresh(askingPermission: Bool = true) -> Set<pid_t> {
-        guard isOn else { return [] }
-        for browser in runningBrowsers() where reading.insert(browser.pid).inserted {
+        for browser in runningBrowsers() where Browser.isOn(.tabs, in: browser.bundleID) && reading.insert(browser.pid).inserted {
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = Result { try read(browser, askingPermission: askingPermission) }
                 DispatchQueue.main.async {
@@ -255,7 +234,7 @@ enum BrowserTabs {
 
     /// Whether the browser's windows say in Accessibility what its scripting calls them. Dia's do, and need to: their
     /// titles start with the Space's name and cut the tab's short ("Work: Quarterly plan…").
-    static func namesWindows(_ bundleID: String?) -> Bool { bundleID == dia }
+    static func namesWindows(_ bundleID: String?) -> Bool { bundleID.map { Browser.known[$0]?.family == .dia } ?? false }
 
     /// The scripting ID in the Accessibility identifier of one of those windows, "bigBrowserWindow_" and the ID.
     static func windowID(inIdentifier identifier: String) -> String? {
@@ -349,8 +328,8 @@ enum BrowserTabs {
 
     private static func runningBrowsers() -> [RunningBrowser] {
         NSWorkspace.shared.runningApplications.compactMap { app in
-            guard let bundleID = app.bundleIdentifier, let family = browsers[bundleID], !app.isTerminated else { return nil }
-            return RunningBrowser(pid: app.processIdentifier, name: app.localizedName ?? bundleID,
+            guard let bundleID = app.bundleIdentifier, let family = Browser.known[bundleID]?.family, !app.isTerminated else { return nil }
+            return RunningBrowser(pid: app.processIdentifier, bundleID: bundleID, name: app.localizedName ?? bundleID,
                                   icon: app.icon, bundleURL: app.bundleURL, family: family)
         }
     }
@@ -476,12 +455,6 @@ enum BrowserTabs {
 
 extension BrowserTabs {
     /// A supported browser that's running.
-    struct Browser {
-        let pid: pid_t
-        let name: String
-        let icon: NSImage?
-    }
-
     /// Whether macOS lets Lightswitch send a browser Apple Events, which reading its tabs takes.
     enum Permission {
         case allowed, denied
@@ -489,13 +462,6 @@ extension BrowserTabs {
         case notAsked
         /// macOS couldn't say, for example because the browser has quit.
         case unknown
-    }
-
-    /// The supported browsers that are running, by name.
-    static var running: [Browser] {
-        runningBrowsers()
-            .map { Browser(pid: $0.pid, name: $0.name, icon: $0.icon) }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// Finds out whether Lightswitch may read `pid`'s tabs and calls back on the main thread. With `ask`, macOS's
@@ -518,14 +484,11 @@ extension BrowserTabs {
 
 private struct RunningBrowser {
     let pid: pid_t
+    let bundleID: String
     let name: String
     let icon: NSImage?
     let bundleURL: URL?
-    let family: BrowserTabs.Family
-}
-
-extension BrowserTabs {
-    fileprivate enum Family { case chromium, safari, arc, dia }
+    let family: Browser.Family
 }
 
 /// How a browser's scripting dictionary spells what Lightswitch needs.

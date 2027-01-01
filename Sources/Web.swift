@@ -1,7 +1,7 @@
 import AppKit
 
 /// What a search offers on the web, below what's open: the pages visited most, and a Google search. Lightswitch only makes
-/// the addresses. Opening one hands it to the default browser.
+/// the addresses. A page opens in the browser it was visited in, and the others in the default one.
 enum Web {
     /// The page at `query` if that's an address, and the `limit` likeliest of `pages`. `sites` are the ones whose address
     /// starts with what was typed. The search is always the last of the others.
@@ -12,7 +12,7 @@ enum Web {
         let terms = text.split(whereSeparator: \.isWhitespace).map { Array($0) }
         let visited = BrowserHistory.search(pages, for: terms, limit: limit).filter { $0.page.address != typed?.subtitle }
         func rows(_ matches: [BrowserHistory.Match]) -> [SwitcherModel.Result] {
-            matches.map { .init($0.page, icon: icon, titleHits: $0.titleHits, subtitleHits: $0.addressHits) }
+            matches.map { .init($0.page, icon: $0.page.browser?.icon ?? icon, titleHits: $0.titleHits, subtitleHits: $0.addressHits) }
         }
         // Everything but letters and digits: URLQueryItem leaves "+" as it is, which would search for "c  " instead of "c++".
         let encoded = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
@@ -48,7 +48,7 @@ enum Web {
         return linkDetector?.firstMatch(in: host, range: all)?.range == all
     }
 
-    /// The icon of the browser that pages open in.
+    /// The default browser's icon.
     private static var browserIcon: NSImage? {
         NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)
             .map { NSWorkspace.shared.icon(forFile: $0.path) }

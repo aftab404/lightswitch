@@ -28,8 +28,9 @@ final class SwitcherModel: ObservableObject {
             case window(WindowItem)
             case tab(BrowserTab)
             case app(InstalledApp)
-            /// `name` is what it does without what's searched for, like "Search Google".
-            case page(URL, name: String)
+            /// `name` is what it does without what's searched for, like "Search Google". Without a browser it opens in the
+            /// default one.
+            case page(URL, name: String, browser: Browser?)
         }
 
         let target: Target
@@ -72,7 +73,7 @@ final class SwitcherModel: ObservableObject {
 
         /// A web page, or a search on one for `text`, to open in the browser.
         init(page: URL, name: String, searchingFor text: String? = nil, icon: NSImage?) {
-            target = .page(page, name: name)
+            target = .page(page, name: name, browser: nil)
             id = page.absoluteString
             title = text.map { "\(name) for “\($0)”" } ?? name
             subtitle = text == nil ? PageAddress(id).text : PageAddress(id).domain
@@ -81,7 +82,7 @@ final class SwitcherModel: ObservableObject {
         }
 
         init(_ page: BrowserHistory.Page, icon: NSImage?, titleHits: Set<Int>, subtitleHits: Set<Int>) {
-            target = .page(page.url, name: "Open \(page.title)")
+            target = .page(page.url, name: "Open \(page.title)", browser: page.browser)
             id = page.url.absoluteString
             title = page.title
             subtitle = page.address
@@ -100,7 +101,7 @@ final class SwitcherModel: ObservableObject {
             // "Calculator, Open" would sound like it's open already.
             case .app: ["Open \(title)"]
             // Not what's searched for, which would be read out again with every letter typed.
-            case .page(_, let name): [name]
+            case .page(_, let name, _): [name]
             }
             return (parts + [isPinned ? "pinned" : nil]).compactMap { $0 }.joined(separator: ", ")
         }
@@ -180,7 +181,7 @@ final class SwitcherModel: ObservableObject {
     /// The tab, and its window's row if the window could be told apart from the browser's others by title.
     var onSwitchToTab: (BrowserTab, WindowItem?) -> Void = { _, _ in }
     var onOpen: (InstalledApp) -> Void = { _ in }
-    var onOpenPage: (URL) -> Void = { _ in }
+    var onOpenPage: (URL, Browser?) -> Void = { _, _ in }
     var onCloseWindow: (WindowItem) -> Void = { _ in }
     var onCloseTab: (BrowserTab) -> Void = { _ in }
     var onRemovePage: (URL) -> Void = { _ in }
@@ -368,7 +369,7 @@ final class SwitcherModel: ObservableObject {
         case .window(let item): onConfirm(item)
         case .tab(let tab): onSwitchToTab(tab, window(of: tab))
         case .app(let app): onOpen(app)
-        case .page(let url, _): onOpenPage(url)
+        case .page(let url, _, let browser): onOpenPage(url, browser)
         }
     }
 
@@ -584,7 +585,7 @@ final class SwitcherModel: ObservableObject {
             return
         }
         let result = results[selection]
-        if case .page(let url, _) = result.target, pages.contains(where: { $0.url == url }) {
+        if case .page(let url, _, _) = result.target, pages.contains(where: { $0.url == url }) {
             onRemovePage(url)
             removingRows(where: { $0.id == result.id }) { pages.removeAll { $0.url == url } }
             return

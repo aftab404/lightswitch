@@ -37,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         model.onConfirm = { [weak self] item in self?.confirm(item) }
         model.onSwitchToTab = { [weak self] tab, window in self?.switchTo(tab, window: window) }
         model.onOpen = { [weak self] app in self?.open(app) }
-        model.onOpenPage = { [weak self] url in self?.open(url) }
+        model.onOpenPage = { [weak self] url, browser in self?.open(url, in: browser) }
         model.onCancel = { [weak self] in self?.hide() }
         model.onHeightChange = { [weak self] height in self?.resize(to: height) }
         recorder.onRecord = { [weak self] shortcut in self?.use(shortcut) }
@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         Demo.run(app: self)
         #else
         Accessibility.start(hasRunBefore: welcome.isCompleted)
+        Browser.carryOver(hasRunBefore: welcome.isCompleted)
         // Not in demo recordings, which mustn't show yours.
         model.pins = Pin.saved
         model.onPinsChange = { Pin.save($0) }
@@ -63,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             guard let self, self.panel.isVisible else { return }
             self.model.pages = BrowserHistory.pages
         }
-        BrowserHistory.refreshIfChanged()
+        BrowserHistory.refresh()
         BrowserTabs.onUpdate = { [weak self] pid, tabs in
             // Possibly from a read started by an earlier opening that took a while; it's still recent.
             guard let self, self.panel.isVisible else { return }
@@ -168,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         model.apps = InstalledApps.launchable
         InstalledApps.refreshIfStale()
         model.pages = BrowserHistory.pages
-        BrowserHistory.refreshIfChanged()
+        BrowserHistory.refresh()
         // The welcome window asks about each browser itself, so trying the shortcut from there doesn't bring up prompts.
         tabReads = BrowserTabs.refresh(askingPermission: !welcome.isVisible)
         heldWindows = nil
@@ -231,10 +232,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         InstalledApps.open(app)
     }
 
-    private func open(_ page: URL) {
+    private func open(_ page: URL, in browser: Browser?) {
         recordCurrentTab()
         hide()
-        if !NSWorkspace.shared.open(page) { NSSound.beep() }
+        guard let browser else {
+            if !NSWorkspace.shared.open(page) { NSSound.beep() }
+            return
+        }
+        NSWorkspace.shared.open([page], withApplicationAt: browser.app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if error != nil { NSSound.beep() }
+        }
     }
 
     /// Before you leave a tab, notes its address, which finds it again if its page changes its title meanwhile.
@@ -258,7 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }
             self.model.windowClosed(item)
             // A browser window's tabs went with it.
-            if BrowserTabs.running.contains(where: { $0.pid == item.pid }) {
+            if NSRunningApplication(processIdentifier: item.pid).map(BrowserTabs.reads) == true {
                 BrowserTabs.refresh(askingPermission: false)
             }
         }
