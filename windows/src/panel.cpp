@@ -42,7 +42,7 @@ static Com<ID2D1Factory> d2d;
 static Com<IDWriteFactory> dwrite;
 static Com<ID2D1DCRenderTarget> target;
 static Com<ID2D1SolidColorBrush> brush;
-static Com<IDWriteTextFormat> searchFont, titleFont, subtitleFont, sectionFont, badgeFont, messageFont;
+static Com<IDWriteTextFormat> searchFont, titleFont, subtitleFont, sectionFont, badgeFont;
 static HDC canvas;
 static HBITMAP canvasBitmap;
 static SIZE canvasSize, drawnSize;
@@ -99,26 +99,24 @@ static void readColors() {
 
 // MARK: Where things are
 
-static bool hasSectionTitle() { return model->firstAppIndex() >= 0; }
+/// How tall the titles are that come above a row: its own and the ones of the sections before it.
+static float titlesAbove(int index) {
+    const auto& titles = model->sectionTitles();
+    return float(std::distance(titles.begin(), titles.upper_bound(index))) * layout::sectionTitleHeight;
+}
 
 /// The top of a row in the list, and the list's whole height.
-static float rowTop(int index) {
-    return layout::listPadding + float(index) * layout::rowHeight + (hasSectionTitle() && index >= model->firstAppIndex() ? layout::sectionTitleHeight : 0);
-}
+static float rowTop(int index) { return layout::listPadding + float(index) * layout::rowHeight + titlesAbove(index); }
 static float listHeight() { return rowTop(int(model->results().size())) + layout::listPadding; }
 
-/// What's in view of the list: as many rows as fit, and the Applications title unless it starts below them.
+/// What's in view of the list: as many rows as fit, and the titles that don't start below them.
 static float visibleListHeight() {
     const int rows = std::min(int(model->results().size()), layout::maxVisibleRows);
     if (rows == 0) return 0;
-    const bool showsTitle = hasSectionTitle() && model->firstAppIndex() < layout::maxVisibleRows;
-    return float(rows) * layout::rowHeight + layout::listPadding * 2 + (showsTitle ? layout::sectionTitleHeight : 0);
+    return float(rows) * layout::rowHeight + layout::listPadding * 2 + titlesAbove(rows - 1);
 }
 
-static float cardHeight() {
-    if (!model->results().empty()) return layout::searchHeight + 1 + visibleListHeight();
-    return model->query().empty() ? layout::searchHeight : layout::searchHeight + 1 + layout::rowHeight;
-}
+static float cardHeight() { return layout::searchHeight + (model->results().empty() ? 0 : 1 + visibleListHeight()); }
 
 static void clampScroll() { scroll = std::clamp(scroll, 0.f, std::max(0.f, listHeight() - visibleListHeight())); }
 
@@ -127,8 +125,8 @@ static void scrollToSelection() {
     if (scrolledList != model->listID()) scroll = 0;
     if (scrolledList != model->listID() || scrolledSelection != model->selection()) {
         const int index = model->selection();
-        // The first app's row brings its title along.
-        const float top = rowTop(index) - (index == model->firstAppIndex() ? layout::sectionTitleHeight : 0) - layout::listPadding;
+        // A section's first row brings its title along.
+        const float top = rowTop(index) - (model->sectionTitles().count(index) ? layout::sectionTitleHeight : 0) - layout::listPadding;
         const float bottom = rowTop(index) + layout::rowHeight + layout::listPadding;
         if (top < scroll) scroll = top;
         else if (bottom > scroll + visibleListHeight()) scroll = bottom - visibleListHeight();
@@ -162,8 +160,6 @@ static void createFonts() {
     subtitleFont = font(family, 12, DWRITE_FONT_WEIGHT_NORMAL);
     sectionFont = font(family, 12, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     badgeFont = font(family, 12, DWRITE_FONT_WEIGHT_MEDIUM);
-    messageFont = font(family, 14, DWRITE_FONT_WEIGHT_NORMAL);
-    if (messageFont) messageFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
 }
 
 static Com<IDWriteTextLayout> layoutOf(const std::wstring& text, const Com<IDWriteTextFormat>& font, float width, float height) {
@@ -352,7 +348,7 @@ static void drawRow(int index, float left, float top) {
     const float width = layout::width - 2 * layout::listPadding, middle = top + layout::rowHeight / 2;
     if (isSelected) fill(left, top, width, layout::rowHeight, 10, colors.selection);
 
-    const std::wstring app = row.kind == Row::Kind::App ? row.app->key : row.appKey();
+    const std::wstring app = row.kind == Row::Kind::App ? row.app->key : row.kind == Row::Kind::Page ? browsers::iconKey(row.browser) : row.appKey();
     const int iconSize = int(std::lround(30 * scale));
     if (const apps::Icon* icon = apps::icon(app, iconSize)) {
         // In the middle of its place, on whole pixels, so it stays sharp.
@@ -410,8 +406,9 @@ static void drawList(float left, float top, float height) {
     const int count = int(model->results().size());
     for (int i = 0; i < count; i++) {
         const float y = top + rowTop(i) - scroll;
-        if (i == model->firstAppIndex() && y > top && y - layout::sectionTitleHeight < top + height) {
-            auto title = layoutOf(L"Applications", sectionFont, 300, 16);
+        const auto section = model->sectionTitles().find(i);
+        if (section != model->sectionTitles().end() && y > top && y - layout::sectionTitleHeight < top + height) {
+            auto title = layoutOf(section->second, sectionFont, 300, 16);
             draw(title.p, left + layout::listPadding + 10, y - 21, faded(colors.text, colors.detail));
         }
         if (y + layout::rowHeight > top && y < top + height) drawRow(i, left + layout::listPadding, y);
@@ -498,9 +495,7 @@ static void drawNow() {
     drawSearch(left, top);
     if (height > layout::searchHeight) {
         fill(left, top + layout::searchHeight, layout::width, 1, 0, colors.separator);
-        const float listTop = top + layout::searchHeight + 1;
-        if (!model->results().empty()) drawList(left, listTop, visibleListHeight());
-        else draw(layoutOf(model->noMatches(), messageFont, layout::width, layout::rowHeight).p, left, listTop, faded(colors.text, colors.detail));
+        drawList(left, top + layout::searchHeight + 1, visibleListHeight());
     }
     if (colors.edge.a > 0) {
         setColor(colors.edge);
@@ -526,7 +521,7 @@ static void drawNow() {
 static void announce() {
     if (!isShown || !UiaClientsAreListening()) return;
     const auto& results = model->results();
-    const std::wstring text = !results.empty() ? results[model->selection()].spokenLabel() : model->query().empty() ? L"" : model->noMatches();
+    const std::wstring text = !results.empty() ? results[model->selection()].spokenLabel() : L"";
     if (text == announced) return;
     announced = text;
     // Windows 10 before 1709 doesn't have this.
@@ -834,7 +829,7 @@ void show() {
     scale = float(dpi) / 96;
     const int width = screen.rcWork.right - screen.rcWork.left, height = screen.rcWork.bottom - screen.rcWork.top;
     cardOrigin = {screen.rcWork.left + (width - int(std::lround(layout::width * scale))) / 2, screen.rcWork.top + int(float(height) * 0.22f)};
-    const float room = float(height) * 0.78f / scale - layout::searchHeight - 1 - layout::listPadding * 2 - layout::sectionTitleHeight;
+    const float room = float(height) * 0.78f / scale - layout::searchHeight - 1 - layout::listPadding * 2 - 3 * layout::sectionTitleHeight;
     layout::maxVisibleRows = std::clamp(int(room / layout::rowHeight), 1, 8);
     readColors();
 

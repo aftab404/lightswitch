@@ -41,12 +41,13 @@ struct Shortcut {
 namespace settings {
 Shortcut shortcut();
 void setShortcut(const Shortcut& shortcut);
-bool searchesTabs();
-void setSearchesTabs(bool on);
 bool isWelcomed();
 void setWelcomed();
 std::vector<Pin> pins();
 void setPins(const std::vector<Pin>& pins);
+/// When pages were taken out of the suggestions, by their address's fingerprint.
+std::map<std::wstring, double> removedPages();
+void addRemovedPage(const std::wstring& fingerprint, double time);
 
 /// Whether this copy was put here by the installer. Others don't start with Windows: they may be about to go.
 bool isInstalled();
@@ -94,9 +95,54 @@ void visited(const Tab& tab);
 void closed(const Tab& tab);
 }
 
+/// The browsers Lightswitch can be attached to, by an ID of its own like "chrome".
+namespace browsers {
+enum Feature : DWORD { tabs = 1, history = 2 };
+struct Browser {
+    std::wstring id, name, program;
+    /// What it has: its open tabs, the pages in its history, or both.
+    DWORD features;
+};
+/// The ones on this PC, the default one first. `running` can have others that aren't registered.
+std::vector<Browser> installed(const std::vector<Window>& running = {});
+/// The ID of the one that `program` is, a path in lower case, or nothing.
+std::wstring idOf(const std::wstring& program);
+/// For `apps::icon`, as `findIcons` last found it. Without an ID, the default browser's.
+std::wstring iconKey(const std::wstring& id);
+/// Looks up where the browsers and so their icons are, in the background: it's asked for every row that's drawn.
+void findIcons();
+
+bool isAttached(const std::wstring& id);
+bool isOn(Feature feature, const std::wstring& id);
+/// Turns on everything it has.
+void attach(const Browser& browser);
+void detach(const std::wstring& id);
+void turn(Feature feature, bool on, const std::wstring& id);
+/// Until 1.3 there was one switch for every browser's tabs, on from the start. Keeps that for people who had it. Once.
+void carryOver(bool hasRunBefore);
+
+/// Opens a page in a browser, or without an ID in the default one. Says whether it could.
+bool open(const std::wstring& url, const std::wstring& id);
+/// Where a browser keeps its profiles, if its history can be read.
+std::wstring dataFolder(const std::wstring& id);
+}
+
+namespace history {
+/// Every attached browser's pages, the likeliest first.
+const Pages& pages();
+/// Reads the histories that changed since the last time, in the background, and lets go of the ones that were turned off. Calls
+/// `onUpdate` after each.
+void refresh();
+extern std::function<void()> onUpdate;
+/// Doesn't suggest the page any more, until it's visited again. The browser's own history stays as it is.
+void remove(const std::wstring& url);
+std::wstring fingerprint(const std::wstring& url);
+}
+
 namespace tabs {
-bool isBrowser(const Window& window);
-/// Starts reading the tabs of the browsers among `windows`, unless a read of one is still going. Returns the ones being
+/// Whether the window's browser is attached, with its tabs.
+bool isRead(const Window& window);
+/// Starts reading the tabs of those browsers among `windows`, unless a read of one is still going. Returns the ones being
 /// read, each of which will call `onUpdate`, with nothing if its tabs couldn't be read.
 std::set<std::wstring> refresh(const std::vector<Window>& windows);
 extern std::function<void(const std::wstring& app, std::optional<Tabs> tabs)> onUpdate;

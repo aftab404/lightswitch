@@ -92,11 +92,16 @@ Text::Text(std::u32string_view characters) : normalized(folded(characters)), bon
     for (size_t j = 0; j < characters.size(); j++) bonus[j] = boundaryBonus(characters, j);
 }
 
-Text Text::first(size_t length) const {
+Text Text::part(size_t from, size_t to) const {
     Text part;
-    part.normalized = normalized.substr(0, length);
-    part.bonus.assign(bonus.begin(), bonus.begin() + long(part.normalized.size()));
+    part.normalized = normalized.substr(from, to - from);
+    part.bonus.assign(bonus.begin() + long(from), bonus.begin() + long(from + part.normalized.size()));
     return part;
+}
+
+bool Text::startsWord(int j) const {
+    auto isInWord = [&](int i) { return chars::isLetter(normalized[i]) || chars::isNumber(normalized[i]); };
+    return bonus[j] > 0 || !isInWord(j - 1) || (chars::isLetter(normalized[j]) && !chars::isUpper(normalized[j]) && !chars::isLower(normalized[j]));
 }
 
 int gapPenalty(int from, int to) { return to - from > 1 ? gapStart + gapExtend * (to - from - 2) : 0; }

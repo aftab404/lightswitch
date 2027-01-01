@@ -1,6 +1,10 @@
 #include "app.h"
+#include <algorithm>
 #include <cmath>
 #include <commctrl.h>
+#include <initguid.h>
+#include <oleacc.h>
+#include <shellapi.h>
 #include <windowsx.h>
 
 // Both windows are made of ordinary controls, so the keyboard and screen readers work as anywhere else.
@@ -63,7 +67,10 @@ static HWND makeWindow(const wchar_t* type, WNDPROC procedure, const wchar_t* ti
     RECT frame{0, 0, MulDiv(width, int(dpi), 96), MulDiv(height, int(dpi), 96)};
     AdjustWindowRectExForDpi(&frame, style, FALSE, 0, dpi);
     const int w = frame.right - frame.left, h = frame.bottom - frame.top;
-    SetWindowPos(window, nullptr, (screen.rcWork.left + screen.rcWork.right - w) / 2, (screen.rcWork.top + screen.rcWork.bottom - h) / 2, w, h, SWP_NOZORDER);
+    // shortcut: on a screen it's too tall for, its lower end is cut off, which takes six browsers at 150 % on a small one. Make it
+    // scroll if that happens.
+    const int y = std::max((screen.rcWork.top + screen.rcWork.bottom - h) / 2, screen.rcWork.top);
+    SetWindowPos(window, nullptr, (screen.rcWork.left + screen.rcWork.right - w) / 2, y, w, h, SWP_NOZORDER);
     return window;
 }
 
@@ -82,11 +89,56 @@ static bool hasHighContrast() {
 // MARK: Welcome
 
 enum Item {
-    iconItem = 10, titleItem, subtitleItem, shortcutHeading, shortcutText, changeButton, tabsHeading, tabsSwitch, tabsText,
+    iconItem = 10, titleItem, subtitleItem, shortcutHeading, shortcutText, changeButton, browsersHeading, browsersText,
     tryHeading, tryText, topLine, bottomLine, startupSwitch,
     doneButton = IDOK
 };
-static constexpr int welcomeWidth = 540, welcomeHeight = 470;
+static constexpr int welcomeWidth = 540, browsersTop = 304, browserHeight = 34;
+
+/// A browser's row: its icon and name, what's turned on once it's attached, and the button for that.
+enum BrowserItem { browserIcon, browserName, tabsSwitch, historySwitch, attachButton, browserItems };
+static std::vector<browsers::Browser> listedBrowsers;
+static int itemOf(size_t browser, BrowserItem item) { return 100 + int(browser) * browserItems + item; }
+static int tryTop() { return browsersTop + browserHeight * int(listedBrowsers.size()) + 14; }
+
+/// What a screen reader calls a control, where what it says on it isn't enough: every browser has an Attach button.
+static void setSpokenName(HWND item, const std::wstring& name) {
+    Com<IAccPropServices> properties;
+    if (SUCCEEDED(CoCreateInstance(CLSID_AccPropServices, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices, properties.putVoid())))
+        properties->SetHwndPropStr(item, DWORD(OBJID_CLIENT), CHILDID_SELF, PROPID_ACC_NAME, name.c_str());
+}
+
+static void updateBrowsers() {
+    bool anyAttached = false;
+    for (size_t i = 0; i < listedBrowsers.size(); i++) {
+        const browsers::Browser& browser = listedBrowsers[i];
+        const bool isAttached = browsers::isAttached(browser.id);
+        anyAttached |= isAttached;
+        for (const auto& [item, feature, name] : {std::tuple(tabsSwitch, browsers::tabs, L"Tabs"), std::tuple(historySwitch, browsers::history, L"History")}) {
+            ShowWindow(GetDlgItem(welcome, itemOf(i, item)), isAttached && browser.features & feature ? SW_SHOW : SW_HIDE);
+            CheckDlgButton(welcome, itemOf(i, item), browsers::isOn(feature, browser.id));
+            setSpokenName(GetDlgItem(welcome, itemOf(i, item)), browser.name + L" " + name);
+        }
+        setText(welcome, itemOf(i, attachButton), isAttached ? L"Detach" : L"Attach");
+        setSpokenName(GetDlgItem(welcome, itemOf(i, attachButton)), (isAttached ? L"Detach " : L"Attach ") + browser.name);
+    }
+    setText(welcome, browsersHeading, anyAttached ? L"\u2713  Browsers" : L"2.  Browsers");
+}
+
+/// A click on something in a browser's row.
+static void changeBrowser(int id) {
+    const size_t i = size_t(id - 100) / browserItems;
+    if (i >= listedBrowsers.size()) return;
+    const browsers::Browser& browser = listedBrowsers[i];
+    switch ((id - 100) % browserItems) {
+    case tabsSwitch: browsers::turn(browsers::tabs, IsDlgButtonChecked(welcome, id), browser.id); break;
+    case historySwitch: browsers::turn(browsers::history, IsDlgButtonChecked(welcome, id), browser.id); break;
+    case attachButton: browsers::isAttached(browser.id) ? browsers::detach(browser.id) : browsers::attach(browser); break;
+    default: return;
+    }
+    updateBrowsers();
+    history::refresh(); // so its pages are there when the panel opens
+}
 
 static void updateWelcome() {
     if (!welcome) return;
@@ -118,14 +170,22 @@ static void layOutWelcome(HWND window) {
     place(window, shortcutHeading, fonts.heading, left, 128, right - left, 22);
     place(window, shortcutText, fonts.text, inner, 152, 300, 58);
     place(window, changeButton, fonts.text, right - 146, 152, 146, 30);
-    place(window, tabsHeading, fonts.heading, left, 218, right - left, 22);
-    place(window, tabsSwitch, fonts.text, inner, 242, right - inner, 24);
-    place(window, tabsText, fonts.text, inner, 268, right - inner, 58);
-    place(window, tryHeading, fonts.heading, left, 332, right - left, 22);
-    place(window, tryText, fonts.text, inner, 356, right - inner, 40);
-    place(window, bottomLine, nullptr, 0, 408, welcomeWidth, 1);
-    place(window, startupSwitch, fonts.text, left, 426, 330, 24);
-    place(window, doneButton, fonts.text, right - 100, 423, 100, 30);
+    place(window, browsersHeading, fonts.heading, left, 218, right - left, 22);
+    place(window, browsersText, fonts.text, inner, 242, right - inner, 58);
+    for (size_t i = 0; i < listedBrowsers.size(); i++) {
+        const int y = browsersTop + browserHeight * int(i);
+        place(window, itemOf(i, browserIcon), nullptr, inner, y + 4, 20, 20);
+        place(window, itemOf(i, browserName), fonts.text, inner + 30, y + 4, 150, 22);
+        place(window, itemOf(i, tabsSwitch), fonts.text, 250, y + 2, 66, 24);
+        place(window, itemOf(i, historySwitch), fonts.text, 322, y + 2, 82, 24);
+        place(window, itemOf(i, attachButton), fonts.text, right - 92, y, 92, 28);
+    }
+    const int y = tryTop();
+    place(window, tryHeading, fonts.heading, left, y, right - left, 22);
+    place(window, tryText, fonts.text, inner, y + 24, right - inner, 40);
+    place(window, bottomLine, nullptr, 0, y + 76, welcomeWidth, 1);
+    place(window, startupSwitch, fonts.text, left, y + 94, 330, 24);
+    place(window, doneButton, fonts.text, right - 100, y + 91, 100, 30);
 }
 
 static LRESULT CALLBACK welcomeProcedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -133,15 +193,15 @@ static LRESULT CALLBACK welcomeProcedure(HWND hwnd, UINT message, WPARAM wParam,
     case WM_COMMAND:
         switch (LOWORD(wParam)) {
         case changeButton: recordShortcut(); break;
-        case tabsSwitch: settings::setSearchesTabs(IsDlgButtonChecked(hwnd, tabsSwitch)); break;
         case startupSwitch: settings::setStartsWithWindows(IsDlgButtonChecked(hwnd, startupSwitch)); break;
         case IDOK:
         case IDCANCEL: DestroyWindow(hwnd); break;
+        default: if (LOWORD(wParam) >= 100) changeBrowser(LOWORD(wParam));
         }
         return 0;
     case WM_CTLCOLORSTATIC: {
         const int id = GetDlgCtrlID(HWND(lParam));
-        const bool isDetail = id == subtitleItem || id == shortcutText || id == tabsText || id == tryText;
+        const bool isDetail = id == subtitleItem || id == shortcutText || id == browsersText || id == tryText;
         return textColor(wParam, isDetail && !hasHighContrast() ? RGB(92, 92, 96) : GetSysColor(COLOR_WINDOWTEXT));
     }
     case WM_DPICHANGED: {
@@ -162,28 +222,36 @@ void show() {
     if (!welcome) {
         hasOpenedSwitcher = false;
         const bool isFirst = !settings::isWelcomed();
-        welcome = makeWindow(L"LightswitchWelcome", welcomeProcedure, isFirst ? L"Welcome to Lightswitch" : L"Lightswitch Setup", welcomeWidth, welcomeHeight, nullptr);
+        listedBrowsers = browsers::installed(windows::list());
+        welcome = makeWindow(L"LightswitchWelcome", welcomeProcedure, isFirst ? L"Welcome to Lightswitch" : L"Lightswitch Setup", welcomeWidth, tryTop() + 138, nullptr);
         control(welcome, L"STATIC", SS_ICON | SS_REALSIZECONTROL, iconItem);
         for (int id : {titleItem, subtitleItem}) control(welcome, L"STATIC", SS_NOPREFIX, id);
         for (int id : {topLine, bottomLine}) control(welcome, L"STATIC", SS_ETCHEDHORZ, id);
         for (int id : {shortcutHeading, shortcutText}) control(welcome, L"STATIC", SS_NOPREFIX, id);
         control(welcome, L"BUTTON", WS_TABSTOP | BS_PUSHBUTTON, changeButton);
-        control(welcome, L"STATIC", SS_NOPREFIX, tabsHeading);
-        control(welcome, L"BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX, tabsSwitch);
-        for (int id : {tabsText, tryHeading, tryText}) control(welcome, L"STATIC", SS_NOPREFIX, id);
+        for (int id : {browsersHeading, browsersText}) control(welcome, L"STATIC", SS_NOPREFIX, id);
+        for (size_t i = 0; i < listedBrowsers.size(); i++) {
+            SHFILEINFOW icon = {};
+            SHGetFileInfoW(listedBrowsers[i].program.c_str(), 0, &icon, sizeof icon, SHGFI_ICON | SHGFI_LARGEICON);
+            SendMessageW(control(welcome, L"STATIC", SS_ICON | SS_REALSIZECONTROL, itemOf(i, browserIcon)), STM_SETICON, WPARAM(icon.hIcon), 0);
+            SetWindowTextW(control(welcome, L"STATIC", SS_NOPREFIX, itemOf(i, browserName)), listedBrowsers[i].name.c_str());
+            SetWindowTextW(control(welcome, L"BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX, itemOf(i, tabsSwitch)), L"Tabs");
+            SetWindowTextW(control(welcome, L"BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX, itemOf(i, historySwitch)), L"History");
+            control(welcome, L"BUTTON", WS_TABSTOP | BS_PUSHBUTTON, itemOf(i, attachButton));
+        }
+        for (int id : {tryHeading, tryText}) control(welcome, L"STATIC", SS_NOPREFIX, id);
         control(welcome, L"BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX, startupSwitch);
         control(welcome, L"BUTTON", WS_TABSTOP | BS_DEFPUSHBUTTON, doneButton);
         setText(welcome, titleItem, isFirst ? L"Welcome to Lightswitch" : L"Lightswitch Setup");
         setText(welcome, subtitleItem, L"Jump to any window, browser tab or app by typing a few letters of it. Its icon is at the right end "
                                        L"of the taskbar.");
         setText(welcome, changeButton, L"&Change Shortcut\u2026");
-        setText(welcome, tabsHeading, L"2.  Browser tabs");
-        setText(welcome, tabsSwitch, L"&Search the tabs of Chrome, Edge, Brave and Firefox");
-        setText(welcome, tabsText, L"Lightswitch reads their titles from the browser's window. They never leave your PC. When this is off, "
-                                   L"browser windows are listed by the page they show.");
+        setText(welcome, browsersText, listedBrowsers.empty() ? L"Lightswitch works with Chrome, Edge, Brave, Vivaldi, Chromium and Firefox. None of them is on this PC."
+            : L"Attach a browser to find its open tabs and the websites you visit. Lightswitch reads them when you open it and saves only "
+              L"what you pin or remove. What it reads never leaves your PC.");
         setText(welcome, startupSwitch, L"S&tart Lightswitch when you sign in");
         setText(welcome, doneButton, L"Done");
-        CheckDlgButton(welcome, tabsSwitch, settings::searchesTabs());
+        updateBrowsers();
         CheckDlgButton(welcome, startupSwitch, settings::startsWithWindows());
         EnableWindow(GetDlgItem(welcome, startupSwitch), settings::isInstalled()); // a copy that isn't may be about to go
         updateWelcome();

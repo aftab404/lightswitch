@@ -19,11 +19,7 @@ static constexpr DWORD timeout = 2000;
 
 using Element = Com<IUIAutomationElement>;
 
-bool isBrowser(const Window& window) {
-    // Vivaldi isn't here: its tab strip is a web page itself.
-    for (const wchar_t* program : {L"\\chrome.exe", L"\\msedge.exe", L"\\brave.exe", L"\\firefox.exe"}) if (window.program.ends_with(program)) return true;
-    return false;
-}
+bool isRead(const Window& window) { return browsers::isOn(browsers::tabs, browsers::idOf(window.program)); }
 
 // MARK: Reading
 
@@ -225,15 +221,15 @@ static std::optional<Tabs> readAll(const std::vector<Window>& windows) {
 
 std::set<std::wstring> refresh(const std::vector<Window>& windows) {
     static std::set<std::wstring> reading;
-    if (!settings::searchesTabs()) return {};
     std::map<std::wstring, std::vector<Window>> browsers;
-    for (const Window& window : windows) if (isBrowser(window)) browsers[window.app].push_back(window);
+    for (const Window& window : windows) if (isRead(window)) browsers[window.app].push_back(window);
     for (const auto& [app, its] : browsers) {
         if (!reading.insert(app).second) continue;
         inBackground([app, its] {
             auto tabs = std::make_shared<std::optional<Tabs>>(readAll(its));
-            onMain([app, tabs] {
+            onMain([app, tabs, window = its[0]] {
                 reading.erase(app);
+                if (!isRead(window)) tabs->reset(); // turned off meanwhile
                 onUpdate(app, std::move(*tabs));
             });
         });

@@ -1,4 +1,5 @@
 #include "model.h"
+#include "json.h"
 #include <algorithm>
 #include <climits>
 #include <cwctype>
@@ -11,9 +12,16 @@ using fuzzy::Text;
 static constexpr int maxApps = 6;
 /// The same goes for tabs other than the ones windows show, which can number in the hundreds.
 static constexpr int maxOtherTabs = 10;
+/// And for pages visited before.
+static constexpr size_t maxPages = 5;
 /// The shortest term matched with the app name first ("crweb"). Shorter ones would match nearly everything.
 static constexpr int minimumAppFirstTerm = 4;
 
+static std::wstring lowered(std::wstring_view text) {
+    std::wstring result(text);
+    for (wchar_t& c : result) c = wchar_t(towlower(wint_t(c)));
+    return result;
+}
 static bool startsWith(std::wstring_view text, std::wstring_view start) { return text.substr(0, start.size()) == start; }
 
 // MARK: Rows
@@ -36,11 +44,22 @@ Row::Row(TabPtr item, std::wstring windowBadge)
 
 Row::Row(AppPtr item) : kind(Kind::App), app(item), id(item->key), title(item->name), subtitle(item->detail), badge(L"Open") {}
 
+Row::Row(const web::Match& match)
+    : kind(Kind::Page), url(match.page->url), browser(match.page->browser), id(url), title(match.page->title), subtitle(match.page->address),
+      titleHits(match.titleHits), subtitleHits(match.addressHits),
+      // With its address, or an app and its website would sound the same.
+      spokenName(L"Open " + title + (title == subtitle ? L"" : L", " + subtitle)) {}
+
+Row::Row(std::wstring itsURL, std::wstring name, std::wstring itsTitle)
+    : kind(Kind::Page), url(std::move(itsURL)), id(url), title(itsTitle.empty() ? name : itsTitle),
+      subtitle(itsTitle.empty() ? PageAddress(url).text : PageAddress(url).domain), spokenName(std::move(name)) {}
+
 std::wstring Row::appKey() const {
     return kind == Kind::Window ? window.app : kind == Kind::Tab ? tab->app : L"";
 }
 
 std::wstring Row::spokenLabel() const {
+    if (kind == Kind::Page) return spokenName;
     // "Calculator, Open" would sound like it's open already.
     std::wstring label = kind == Kind::App ? L"Open " + title : title;
     // Without a title of its own the window goes by its app's name already.
@@ -145,20 +164,6 @@ void VisitHistory::arrange(std::vector<Window>& windows, uintptr_t current) cons
 
 // MARK: Matching
 
-static std::vector<std::u32string> termsOf(const std::wstring& query) {
-    std::vector<std::u32string> terms(1);
-    for (char32_t c : chars::decode(query)) {
-        if (c >= 0x300 && c < 0x370) continue; // an accent typed after its letter, as Windows' Vietnamese keyboard does
-        if (!chars::isSpace(c) && c != 0x200B) terms.back() += c; // an invisible space comes with some pasted text
-        else if (!terms.back().empty()) terms.emplace_back();
-    }
-    if (terms.back().empty()) terms.pop_back();
-    // Each once: pasted text can repeat one a thousand times.
-    std::sort(terms.begin(), terms.end());
-    terms.erase(std::unique(terms.begin(), terms.end()), terms.end());
-    return terms;
-}
-
 /// Whether `match`, in `text` that's an app name of `length` characters, a space and a title, reads as the app's name and
 /// then the title's: it starts at the start of a word in the app name ("cr" for Cursor), and its part in the title at the
 /// start of a word there ("web" for webshop), not with letters picked from the middle of words.
@@ -176,7 +181,7 @@ static std::optional<Match> appThenTitle(std::u32string_view term, const Text& t
     if (!match) return std::nullopt;
     if (readsAppThenTitle(*match, text, length)) return match;
     if (!splitting || term.size() > fuzzy::maximumTypoTerm) return std::nullopt;
-    const Text name = text.first(length);
+    const Text name = text.part(0, size_t(length));
     std::optional<Match> best;
     for (size_t split = 1; split < term.size(); split++) {
         // If this much of the term isn't in the name, no more of it is.
@@ -264,13 +269,32 @@ static void setHits(Row& row, const std::set<int>& hits, int titleLength) {
     }
 }
 
+/// Whether every term starts a word of `text`.
+static bool startsWords(const std::vector<std::u32string>& terms, const Text& text) {
+    return std::all_of(terms.begin(), terms.end(), [&](const std::u32string& term) {
+        return fuzzy::substringMatch(term, text, [&](int start) { return text.startsWord(start); }).has_value();
+    });
+}
+
+static bool hasTypo(int score) { return score < fuzzy::typoScoreBase / 2; }
+
 // MARK: The list
+
+struct Model::Web {
+    /// The pages whose address starts with what was typed, the others that have it at the start of a word, and the rest.
+    std::vector<Row> sites, exact, others;
+};
+
+/// A window, tab or app that was found.
+struct Model::Candidate {
+    Row row;
+    Text text; // what it was found in
+    bool hasTypo;
+};
 
 int Model::numberOfRow(int index, bool showsAll) const {
     return index < Pin::limit && (showsAll || (results_[index].isPinned && query_.empty())) ? index + 1 : 0;
 }
-
-std::wstring Model::noMatches() const { return hasTabs() ? L"No matching windows, tabs or apps" : L"No matching windows or apps"; }
 
 const Row* Model::selected() const {
     return selection_ >= 0 && selection_ < int(results_.size()) ? &results_[selection_] : nullptr;
@@ -317,17 +341,27 @@ void Model::setItems(std::vector<Window> items) {
     });
     onChange();
     if (pendingMoves_) {
-        const int pick = pendingPick_; // pressed after them
+        const int pick = pendingPick_; // pressed after them, as Enter was
+        const bool confirms = pendingConfirm_;
         move(std::exchange(pendingMoves_, 0));
         pendingPick_ = pick;
+        pendingConfirm_ = confirms;
     }
-    if (std::exchange(pendingConfirm_, false)) return confirm();
+    confirmIfReady();
     pickIfReady();
 }
 
 void Model::setApps(std::vector<AppPtr> apps) {
     keepingSelection([&] {
         apps_ = std::move(apps);
+        refilter();
+    });
+    onChange();
+}
+
+void Model::setPages(Pages pages) {
+    keepingSelection([&] {
+        pages_ = std::move(pages);
         refilter();
     });
     onChange();
@@ -417,10 +451,10 @@ std::optional<Row> Model::rowFor(const Window& window) const {
 }
 
 void Model::refilter() {
-    const auto terms = termsOf(query_);
+    const auto terms = web::termsOf(query_);
     std::set<std::wstring> pinnedIDs;
     for (const Row& row : pinnedRows_) pinnedIDs.insert(row.id);
-    firstAppIndex_ = -1;
+    sectionTitles_.clear();
 
     if (terms.empty()) {
         // Each browser window as its tabs, the current one (the window's own row) first, then the one you were on before it
@@ -459,6 +493,7 @@ void Model::refilter() {
         int score;
         std::vector<int> order;
         Row row;
+        Text text;
         bool isOtherTab;
     };
     std::vector<Entry> found;
@@ -468,12 +503,13 @@ void Model::refilter() {
         const std::u32string title = chars::decode(item.displayTitle());
         // Without a title of its own it's listed by its app's name, which mustn't match twice ("notesnotes").
         const std::u32string app = item.title.empty() ? U"" : chars::decode(item.appName);
-        auto match = matchTitle(terms, Text(title + U' ' + app), Text(app + U' ' + title), app);
+        const Text titleFirst(title + U' ' + app);
+        auto match = matchTitle(terms, titleFirst, Text(app + U' ' + title), app);
         if (!match) continue;
         Row row(item);
         setHits(row, match->hits, int(title.size()));
         row.isPinned = pinnedIDs.count(row.id);
-        found.push_back({match->score, {int(i)}, std::move(row), false});
+        found.push_back({match->score, {int(i)}, std::move(row), titleFirst, false});
     }
     for (const auto& [app, tabs] : tabs_) {
         std::map<uintptr_t, int> windowOrder;
@@ -491,7 +527,7 @@ void Model::refilter() {
             Row row = rowFor(tab);
             setHits(row, match->hits, int(chars::decode(tab->title).size()));
             row.isPinned = pinnedIDs.count(row.id);
-            found.push_back({match->score, {place, tab->active ? 0 : 1, windowOrder[tab->hwnd], tab->index}, std::move(row), !tab->active});
+            found.push_back({match->score, {place, tab->active ? 0 : 1, windowOrder[tab->hwnd], tab->index}, std::move(row), tab->nameText, !tab->active});
         }
     }
     std::stable_sort(found.begin(), found.end(), [](const Entry& a, const Entry& b) {
@@ -499,11 +535,13 @@ void Model::refilter() {
         if (a.row.isPinned != b.row.isPinned) return b.row.isPinned;
         return a.order < b.order;
     });
-    results_.clear();
+    std::vector<Candidate> candidates;
+    std::set<std::wstring> openTitles;
     int otherTabs = 0;
     for (Entry& entry : found) {
+        if (entry.row.kind == Row::Kind::Tab) openTitles.insert(entry.row.title);
         if (entry.isOtherTab && !entry.row.isPinned && ++otherTabs > maxOtherTabs) continue;
-        results_.push_back(std::move(entry.row));
+        candidates.push_back({std::move(entry.row), std::move(entry.text), hasTypo(entry.score)});
     }
 
     struct MatchedApp {
@@ -523,15 +561,111 @@ void Model::refilter() {
         if (a.isPinned != b.isPinned) return b.isPinned;
         return a.nameLength < b.nameLength;
     });
+    const bool hasExactApp = std::any_of(matched.begin(), matched.end(), [&](const MatchedApp& entry) { return startsWords(terms, entry.app->searchText); });
     if (matched.size() > maxApps) matched.erase(matched.begin() + maxApps, matched.end());
-    if (!matched.empty()) firstAppIndex_ = int(results_.size());
     for (const MatchedApp& entry : matched) {
         Row row(entry.app);
         for (int hit : entry.hits) if (hit < int(entry.nameLength)) row.titleHits.insert(hit);
         row.isPinned = entry.isPinned;
-        results_.push_back(std::move(row));
+        candidates.push_back({std::move(row), entry.app->searchText, hasTypo(entry.score)});
     }
+    // Only once every window and tab is there, so typing quickly and pressing Enter doesn't open a page again.
+    arrangeSections(terms, std::move(candidates), hasExactApp, hasItems_ && unreadBrowsers_.empty() ? webRows(openTitles) : Web{});
     selection_ = 0;
+}
+
+static std::wstring trimmed(const std::wstring& text) {
+    const size_t start = text.find_first_not_of(L" \t\u00A0\u3000"), end = text.find_last_not_of(L" \t\u00A0\u3000");
+    return start == std::wstring::npos ? L"" : text.substr(start, end - start + 1);
+}
+
+/// The page at the query if that's an address, and the likeliest pages visited before. The search is always the last one.
+Model::Web Model::webRows(const std::set<std::wstring>& openTitles) const {
+    Web web;
+    const std::wstring text = trimmed(query_);
+    std::optional<std::wstring> url = web::address(text);
+    auto isHTTP = [](const std::wstring& url) { return startsWith(url, L"http://"); };
+    // A site that was only ever visited over http may not have https.
+    if (url && startsWith(*url, L"https://") && !startsWith(lowered(text), L"https://")) {
+        const std::wstring domain = PageAddress(lowered(*url)).domain;
+        bool isVisited = false, isOnlyHTTP = true;
+        for (const PagePtr& page : pages_) {
+            if (page->address != domain && !startsWith(page->address, domain + L"/")) continue;
+            isVisited = true;
+            isOnlyHTTP = isOnlyHTTP && isHTTP(page->url) && std::all_of(page->twins.begin(), page->twins.end(), isHTTP);
+        }
+        if (isVisited && isOnlyHTTP) url = L"http" + url->substr(5);
+    }
+    if (url) web.sites.emplace_back(*url, L"Open " + text);
+
+    // A page that's open is found as its tab. Windows only says what tabs are called, so that goes by the title, and only if
+    // the tab is listed: another page can have the same one.
+    Pages pages;
+    for (const PagePtr& page : pages_) if (!openTitles.count(page->title)) pages.push_back(page);
+    for (const web::Match& match : web::search(pages, web::termsOf(text), maxPages)) {
+        // Without the page that was typed. Ones that only differ after the "?", like videos, are others.
+        const Page& page = *match.page;
+        if (url && page.address == web.sites[0].subtitle
+            && (page.address.find(L'/') == std::wstring::npos || page.url.find(L'?') == std::wstring::npos || page.url == *url)) continue;
+        (match.startsAddress ? web.sites : match.isExact ? web.exact : web.others).emplace_back(match);
+    }
+    std::wstring encoded;
+    for (unsigned char c : web::toUTF8(text)) {
+        if (c < 0x80 && isalnum(c)) encoded += wchar_t(c);
+        else encoded += {L'%', L"0123456789ABCDEF"[c >> 4], L"0123456789ABCDEF"[c & 15]};
+    }
+    web.others.emplace_back(L"https://www.google.com/search?q=" + encoded, L"Search Google", L"Search Google for \u201C" + text + L"\u201D");
+    return web;
+}
+
+/// Whether `term` is only there as letters picked from `text`. One or two are found in about anything, so those don't count.
+/// Nor do the starts of words in a row, as in "vsc", but four or more are likelier the app they start.
+static bool isScattered(const std::u32string& term, const Text& text, bool hasExactApp) {
+    if (term.size() < 3 || fuzzy::substringMatch(term, text, [](int) { return true; })) return false;
+    const auto match = fuzzy::match(term, text);
+    if ((hasExactApp && term.size() >= 4) || !match) return true;
+    const std::set<int> hits(match->positions.begin(), match->positions.end());
+    for (int j = *hits.begin(); j <= *hits.rbegin(); j++) {
+        const char32_t c = text.normalized[j];
+        const bool leavesWordOut = !hits.count(j) && text.normalized[j - 1] == U' ' && (chars::isLetter(c) || chars::isNumber(c));
+        if (leavesWordOut || (hits.count(j) && !hits.count(j - 1) && !text.startsWord(j))) return true;
+    }
+    return false;
+}
+
+/// Puts what was found in its order. An app or a page that has what was typed comes before what was only found by a typo or by
+/// scattered letters: "calc" is Calculator, not Calendar, and "mpi" isn't Spotify Premium.
+void Model::arrangeSections(const std::vector<std::u32string>& terms, std::vector<Candidate> candidates, bool hasExactApp, Web web) {
+    const bool isExact = hasExactApp || !web.sites.empty() || !web.exact.empty();
+    const auto firstApp = std::find_if(candidates.begin(), candidates.end(), [](const Candidate& it) { return it.row.kind == Row::Kind::App; });
+    const bool splitsTypos = isExact || (firstApp != candidates.end() && !firstApp->hasTypo);
+
+    // What has every term at the start of a word comes before the sites that start with one, and what only has the letters
+    // somewhere comes after them. What has it inside a word stays right below the sites.
+    std::vector<Row> windows, apps, close, loose, typos;
+    for (Candidate& it : candidates) {
+        const bool isApp = it.row.kind == Row::Kind::App;
+        const bool isLoose = isExact && std::any_of(terms.begin(), terms.end(), [&](const auto& term) { return isScattered(term, it.text, hasExactApp); });
+        const bool isClear = !isExact || (!isLoose && (web.sites.empty() || startsWords(terms, it.text)));
+        (it.hasTypo && splitsTypos ? typos : isLoose ? loose : !isClear ? close : isApp ? apps : windows).push_back(std::move(it.row));
+    }
+    loose.insert(loose.end(), std::make_move_iterator(typos.begin()), std::make_move_iterator(typos.end()));
+
+    results_ = std::move(windows);
+    auto add = [&](const wchar_t* title, std::initializer_list<std::vector<Row>*> parts) {
+        const int start = int(results_.size());
+        for (std::vector<Row>* rows : parts) results_.insert(results_.end(), std::make_move_iterator(rows->begin()), std::make_move_iterator(rows->end()));
+        if (int(results_.size()) > start) sectionTitles_[start] = title;
+    };
+    add(L"Applications", {&apps});
+    if (close.empty() && loose.empty()) return add(L"Web", {&web.sites, &web.exact, &web.others});
+    if (close.empty()) {
+        add(L"Web", {&web.sites, &web.exact});
+        add(L"Other Matches", {&loose, &web.others});
+    } else {
+        add(L"Web", {&web.sites});
+        add(L"Other Matches", {&close, &web.exact, &loose, &web.others});
+    }
 }
 
 // MARK: Moving and choosing
@@ -545,6 +679,7 @@ void Model::move(int delta) {
     if (count == 0) return;
     selectionMovedByUser_ = true;
     pendingPick_ = 0;
+    pendingConfirm_ = false;
     selection_ = ((selection_ + delta) % count + count) % count;
     onChange();
 }
@@ -557,17 +692,29 @@ void Model::select(int index) {
 }
 
 void Model::confirm() {
-    if (!hasItems_) {
+    // What was typed can still be in a tab, or an address, which both wait for the tabs.
+    if (!hasItems_ || (results_.empty() && !unreadBrowsers_.empty())) {
         pendingConfirm_ = !pendingPick_;
         return;
     }
+    pendingConfirm_ = false;
     if (!selected()) return;
     const Row row = *selected(); // closing the panel changes the list
     switch (row.kind) {
     case Row::Kind::Window: onConfirm(row.window); break;
     case Row::Kind::Tab: onSwitchToTab(*row.tab); break;
     case Row::Kind::App: onOpen(*row.app); break;
+    case Row::Kind::Page: onOpenPage(row.url, row.browser); break;
     }
+}
+
+/// For Enter that was pressed earlier.
+void Model::confirmIfReady() {
+    if (!pendingConfirm_ || !hasItems_) return;
+    // Before there was a row to see, it's for where you were before, which can be another tab of the window you're in.
+    for (const Window& item : items_)
+        if (!selectionMovedByUser_ && item.isCurrent && item.visitedTabs.size() > 1 && unreadBrowsers_.count(item.app)) return;
+    confirm();
 }
 
 void Model::cancel() {
@@ -594,7 +741,13 @@ void Model::pickIfReady() {
 }
 
 void Model::setUnreadBrowsers(std::set<std::wstring> apps) {
+    const bool isDone = apps.empty() && !unreadBrowsers_.empty();
     unreadBrowsers_ = std::move(apps);
+    if (isDone && !query_.empty()) { // the web's rows wait for every tab
+        keepingSelection([&] { refilter(); });
+        onChange();
+    }
+    confirmIfReady();
     pickIfReady();
 }
 
@@ -630,6 +783,8 @@ std::optional<Pin> Model::pinFor(const Row& row) const {
     case Row::Kind::App:
         pin.app = row.app->key, pin.appName = row.app->name;
         break;
+    case Row::Kind::Page:
+        break; // websites aren't pinned
     }
     return pin.app.empty() ? std::nullopt : std::optional(pin); // an app that wouldn't say what it is
 }
@@ -769,6 +924,17 @@ void Model::placePins() {
 void Model::closeSelected() {
     if (!selected() || selected()->kind == Row::Kind::App) return onBeep();
     const Row row = *selected();
+    if (row.kind == Row::Kind::Page) {
+        // Takes one visited before out of the suggestions. An address that was typed and a search aren't in there.
+        if (std::none_of(pages_.begin(), pages_.end(), [&](const PagePtr& page) { return page->url == row.url; })) return onBeep();
+        onRemovePage(row.url);
+        removingRows([&](const Row& other) { return other.id == row.id; }, [&] {
+            std::erase_if(pages_, [&](const PagePtr& page) { return page->url == row.url; });
+            refilter();
+        });
+        selectionMovedByUser_ = true;
+        return onChange();
+    }
     auto earlier = closing_.find(row.id);
     if (earlier != closing_.end() && !earlier->second.isOver) return; // pressing it again mustn't close another one
     selectionMovedByUser_ = true;
@@ -795,8 +961,8 @@ void Model::unpinClosed(const std::wstring& rowID) {
     changePins(std::move(pins));
 }
 
-/// Makes a change that takes rows out without moving the selection: it stays on its row, or if that one went, in the same
-/// place, on the row that took its place.
+/// Makes a change that takes rows out without moving the selection: it stays on its row, or if that one went, goes to the next
+/// one.
 void Model::removingRows(const std::function<bool(const Row&)>& isRemoved, const std::function<void()>& change) {
     const std::vector<Row> before = results_;
     const int position = selection_;
@@ -810,8 +976,15 @@ void Model::removingRows(const std::function<bool(const Row&)>& isRemoved, const
     } else if (row.isPinned && query_.empty() && !isRemoved(row)) {
         selection_ = std::min(position, last);
     } else {
-        const int removed = int(std::count_if(before.begin(), before.begin() + position, isRemoved));
-        selection_ = std::clamp(position - removed, 0, last);
+        const int place = position - int(std::count_if(before.begin(), before.begin() + position, isRemoved));
+        // Usually that's the one in the same place. But the sections can change, as when the page of a closed tab is listed now.
+        // One of the same kind that wasn't listed before has moved up because there's room.
+        auto isPage = [](const Row& row) { return row.kind == Row::Kind::Page; };
+        const bool hasMovedUp = place < int(results_.size()) && isPage(results_[place]) == isPage(row)
+            && std::none_of(before.begin(), before.end(), [&](const Row& other) { return other.id == results_[place].id; });
+        int next = -1;
+        for (size_t i = position; i < before.size() && next < 0 && !hasMovedUp; i++) if (!isRemoved(before[i])) next = indexOf(before[i]);
+        selection_ = next >= 0 ? next : std::clamp(place, 0, last);
     }
 }
 
@@ -868,7 +1041,7 @@ void Model::quitSelected() {
 
 void Model::minimizeSelected() {
     const Row* row = selected();
-    const Window* item = !row || row->kind == Row::Kind::App ? nullptr
+    const Window* item = !row || (row->kind != Row::Kind::Window && row->kind != Row::Kind::Tab) ? nullptr
         : window(row->kind == Row::Kind::Tab ? row->tab->hwnd : row->window.hwnd);
     if (!item || item->isMinimized) return onBeep();
     selectionMovedByUser_ = true;
@@ -899,12 +1072,6 @@ void Model::setMinimized(uintptr_t hwnd, bool isMinimized) {
 }
 
 // MARK: Titles, versions and releases
-
-static std::wstring lowered(std::wstring_view text) {
-    std::wstring result(text);
-    for (wchar_t& c : result) c = wchar_t(towlower(wint_t(c)));
-    return result;
-}
 
 bool isApp(const std::wstring& name, const std::wstring& id, const std::wstring& target) {
     const std::wstring place = lowered(target.empty() ? id : target);
@@ -984,47 +1151,12 @@ bool isNewer(const std::vector<int>& a, const std::vector<int>& b) {
     return false;
 }
 
-/// What comes after `"key":` in `json`. A quote inside a JSON string is always written \", so text in a release's notes can't
-/// look like a key.
-static std::string_view valueOf(std::string_view json, const std::string& key) {
-    const std::string quoted = "\"" + key + "\"";
-    for (size_t at = json.find(quoted); at != std::string_view::npos; at = json.find(quoted, at + 1)) {
-        size_t i = json.find_first_not_of(" \t\r\n", at + quoted.size());
-        if (i == std::string_view::npos || json[i] != ':') continue;
-        i = json.find_first_not_of(" \t\r\n", i + 1);
-        return i == std::string_view::npos ? std::string_view() : json.substr(i);
-    }
-    return {};
-}
-
-/// The objects in a JSON list, each with everything in it.
-static std::vector<std::string_view> objectsIn(std::string_view list) {
-    std::vector<std::string_view> objects;
-    int depth = 0;
-    size_t start = 0;
-    bool inString = false;
-    for (size_t i = 0; i < list.size(); i++) {
-        const char c = list[i];
-        if (inString) {
-            if (c == '\\') i++;
-            else if (c == '"') inString = false;
-        } else if (c == '"') {
-            inString = true;
-        } else if (c == '{') {
-            if (depth++ == 0) start = i;
-        } else if (c == '}' && depth > 0 && --depth == 0) {
-            objects.push_back(list.substr(start, i - start + 1));
-        }
-    }
-    return objects;
-}
-
-Release newestRelease(std::string_view json) {
+Release newestRelease(std::string_view answer) {
     static constexpr std::string_view prefix = "windows-v";
     Release newest;
-    for (std::string_view release : objectsIn(json)) {
-        if (!valueOf(release, "prerelease").starts_with("false") || !valueOf(release, "draft").starts_with("false")) continue;
-        std::string_view tag = valueOf(release, "tag_name");
+    for (std::string_view release : json::objectsIn(answer)) {
+        if (!json::valueOf(release, "prerelease").starts_with("false") || !json::valueOf(release, "draft").starts_with("false")) continue;
+        std::string_view tag = json::valueOf(release, "tag_name");
         if (!tag.starts_with('"')) continue;
         tag.remove_prefix(1);
         tag = tag.substr(0, tag.find('"'));
@@ -1033,8 +1165,8 @@ Release newestRelease(std::string_view json) {
         const std::vector<int> version = parseVersion(tag.substr(prefix.size()));
         // It can be a moment before its file is there.
         bool hasInstaller = false;
-        for (std::string_view asset : objectsIn(valueOf(release, "assets")))
-            hasInstaller |= valueOf(asset, "name").starts_with("\"LightswitchSetup.exe\"");
+        for (std::string_view asset : json::objectsIn(json::valueOf(release, "assets")))
+            hasInstaller |= json::valueOf(asset, "name").starts_with("\"LightswitchSetup.exe\"");
         if (hasInstaller && !version.empty() && isNewer(version, newest.version)) newest = {version, std::string(tag)};
     }
     return newest;

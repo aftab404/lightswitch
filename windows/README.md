@@ -20,10 +20,11 @@ tabs and apps, and it saves what it draws as `%TEMP%\LightswitchDemo.bmp`.
 
 | | |
 |---|---|
-| `src/fuzzy.*`, `src/model.*` | The search, the list, pins and where you were before. Ported from `Sources/`, without Windows headers |
+| `src/fuzzy.*`, `src/model.*`, `src/web.*` | The search, the list, pins, websites and where you were before. Ported from `Sources/`, without Windows headers |
 | `check.cpp` | Checks those with made-up titles |
 | `src/panel.cpp` | Draws the panel and handles its keys |
 | `src/windows.cpp`, `src/tabs.cpp`, `src/apps.cpp` | Windows, browser tabs and the Start menu's apps |
+| `src/browsers.cpp` | Which browsers are attached, and their histories, read with the SQLite that's part of Windows |
 | `src/setup.cpp`, `src/about.cpp`, `src/settings.cpp` | The welcome window, updates and problem reports, and what's saved |
 | `installer.nsi` | The installer: for the current user, without administrator rights |
 
@@ -33,9 +34,11 @@ A change to the search or the ranking belongs in both apps.
 
 - The shortcut is Alt+Space, and in the panel both Alt and Ctrl do what ⌘ does: hold Alt and press Space, then J to move down or 2 to
   go to the second row. Tab moves too, but not with Alt, since Windows has Alt+Tab.
-- Tabs are listed for Chrome, Edge, Brave and Firefox, by title only: Windows doesn't let other programs read their addresses.
-  Vivaldi's windows are listed without their tabs, which are part of a web page there.
-  A pinned tab is found again by its title after the browser restarts.
+- Attached in Setup, Chrome, Edge, Brave and Chromium have their tabs and history listed, Firefox only its tabs and Vivaldi only its
+  history: its tabs are part of a web page.
+- Tabs are found by title only: Windows doesn't let other programs read their addresses. So a website that's open already isn't listed
+  again if its title is the tab's, an address that's pasted opens anew, and a pinned tab is found by its title after the browser
+  restarts.
 - Ctrl+H minimizes all of an app's windows, since Windows can't hide an app, and Ctrl+Q closes them all.
 - Apps come from the Start menu. One that runs without a window, such as in the taskbar's corner, is listed under Applications.
 - The panel's background is a solid colour rather than glass.
