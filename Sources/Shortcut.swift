@@ -43,7 +43,7 @@ struct Shortcut: Equatable, CustomStringConvertible {
 
     /// Like “⌥⌘Space”.
     var description: String {
-        let key = Self.specialKeys[Int(keyCode)]?.name ?? Self.character(for: keyCode)?.uppercased() ?? "Key \(keyCode)"
+        let key = Self.specialKeys[Int(keyCode)]?.name ?? Self.character(for: keyCode).map { $0 == "ß" ? $0 : $0.uppercased() } ?? "Key \(keyCode)"
         return Self.symbols(for: modifierFlags) + key
     }
 

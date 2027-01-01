@@ -81,6 +81,7 @@ enum Updates {
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         // GitHub wants a user agent; the default one would also name the CFNetwork and Darwin versions.
         request.setValue("Lightswitch/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
+        request.setValue("en", forHTTPHeaderField: "Accept-Language") // the default is the languages you prefer
 
         let data: Data, response: URLResponse
         do {

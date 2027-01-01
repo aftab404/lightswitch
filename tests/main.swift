@@ -22,6 +22,10 @@ for (text, page) in [
 ] as [(String, String?)] {
     check("address “\(text)”", Web.address(text)?.absoluteString, page)
 }
+// Browsers leave "[" and "|" in addresses, and encoding those mustn't encode the rest again.
+check("an address with “%” and “|”", Web.address("https://example.com/a%20b|c")?.absoluteString, "https://example.com/a%20b%7Cc")
+check("other letters in a domain", Web.address("münchen.de/a%20b")?.absoluteString, "https://xn--mnchen-3ya.de/a%20b")
+check("a path that isn't UTF-8 is still shown", PageAddress("https://example.com/caf%E9").text, "example.com/caf%E9")
 
 // MARK: History
 
@@ -47,9 +51,12 @@ let file = history([
     ("http://localhost:3000/cart", "webshop", 30, 2, 1, 0), ("https://example.com/just-now", "Just now", 1, 0, 1, 0),
     ("https://example.com/once", "Once, long ago", 1, 0, 60, 0), ("https://example.com/redirect", "Redirect", 90, 0, 1, 1), ("chrome://settings/", "Settings", 90, 9, 1, 0),
     ("https://docs.example.com/%C3%BCbersicht", "Übersicht", 10, 0, 5, 0), ("https://example.com/untitled", "", 10, 0, 5, 0),
+    ("https://example.com/start?next=https%3A%2F%2Fexample.org&f[]=1", "Start", 9, 0, 9, 0),
 ])
 let pages = BrowserHistory.read(file) ?? []
-check("read, without the Google search, the one visited once, the hidden one and Chrome's own, and Gmail once", pages.count, 12)
+check("read, without the Google search, the one visited once, the hidden one and Chrome's own, and Gmail once", pages.count, 13)
+check("with Gmail's other address", pages.first { $0.title.contains("Gmail") }?.twins.count, 1)
+check("an address isn't encoded twice", pages.first { $0.title == "Start" }?.url.absoluteString, "https://example.com/start?next=https%3A%2F%2Fexample.org&f%5B%5D=1")
 check("the likeliest first", pages.first?.address, "linear.app/acme/inbox")
 check("no title: the address", pages.first { $0.address == "example.com/untitled" }?.title, "example.com/untitled")
 check("not a history file", BrowserHistory.read(URL(fileURLWithPath: "/etc/hosts")) == nil, true)
@@ -83,6 +90,27 @@ let site = URL(string: "https://linear.app/")!
 func page(_ url: URL, _ title: String, _ score: Double) -> BrowserHistory.Page { .init(url: url, title: title, score: score) }
 check("a page in both is listed once, as where it's visited most", BrowserHistory.merged([[page(site, "rarely", 2), page(youtube.url, "YouTube", 1)], [page(site, "often", 9)]]).map(\.title), ["often", "YouTube"])
 check("one history stays as it is", BrowserHistory.merged([pages]).count, pages.count)
+
+func ranked(_ query: String, _ pages: [(url: String, score: Double)], title: String = "") -> [String] {
+    BrowserHistory.search(pages.map { page(URL(string: $0.url)!, title, $0.score) }, for: [Array(query)], limit: 5).map(\.page.address)
+}
+check("the start of the address counts, whatever comes after it", ranked("github", [("https://github.com/acme/GitHub", 9), ("https://github.com/acme/web", 3)]).first, "github.com/acme/GitHub")
+check("letters of a name from its first one on", ["dk", "kr"].map { ranked($0, [("https://docs.docker.com/", 1)]).count }, [1, 0])
+check("in a title without spaces", ["微信", "公众", "平台"].map { ranked($0, [(site.absoluteString, 1)], title: "微信公众平台").count }, [1, 1, 1])
+check("after a quote or “#”, but not inside a word", ["hamlet", "general", "amlet"].map { ranked($0, [(site.absoluteString, 1)], title: "“Hamlet” in #general").count }, [1, 1, 0])
+
+func opens(_ text: String, _ visited: String...) -> String? {
+    guard case .page(let url, _, _)? = Web.rows(for: text, in: visited.map { page(URL(string: $0)!, "Site", 1) }, limit: 5).sites.first?.target else { return nil }
+    return url.absoluteString
+}
+check("a site that was only visited over http opens that way", opens("wiki.example.com", "http://wiki.example.com/a"), "http://wiki.example.com")
+check("not one that was visited over https too", opens("wiki.example.com", "http://wiki.example.com/", "https://wiki.example.com/b"), "https://wiki.example.com")
+check("or that was typed with it", opens("https://wiki.example.com", "http://wiki.example.com/"), "https://wiki.example.com")
+check("and with capitals", opens("Wiki.Example.com", "http://wiki.example.com/a"), "http://Wiki.Example.com")
+check("in “www.” too", opens("WWW.Wiki.Example.com", "http://www.wiki.example.com/a"), "http://WWW.Wiki.Example.com")
+let shop = history([("http://shop.example.com/", "Shop", 10, 9, 1, 0), ("https://shop.example.com/", "Shop", 12, 0, 1, 0)])
+check("one visited both ways opens over https, even if it's listed by its http address", Web.rows(for: "shop.example.com", in: BrowserHistory.read(shop) ?? [], limit: 5).sites.first?.id, "https://shop.example.com")
+try? FileManager.default.removeItem(at: shop)
 
 // MARK: Attached browsers
 
@@ -146,6 +174,213 @@ MainActor.assumeIsolated {
     check("⌘W removes a page and selects the next", [removed, [model.results[model.selection].title]], [["https://linear.app/acme/inbox"], ["WEB-1 Fix the cart"]])
     model.query = "linear"; check("it's gone from other searches too", titles().contains("Inbox – Linear"), false)
     model.pages = []; model.query = "yt lofi"; check("without history, only the search", titles(), ["Search Google for “yt lofi”"])
+}
+
+// MARK: Whatever is pressed, and whenever it arrives
+
+MainActor.assumeIsolated {
+    let element = AXUIElementCreateApplication(getpid()), enter = #selector(NSResponder.insertNewline(_:))
+    func window(_ title: String, pid: pid_t = 900, app: String = "Google Chrome") -> WindowItem {
+        WindowItem(id: "w\(pid)", pid: pid, appName: app, title: title, element: element, isMinimized: false, isAppHidden: false, windowID: CGWindowID(pid))
+    }
+    func tabs(_ tabs: [(title: String, url: String)], active: Int = 1, ids: [String] = []) -> [BrowserTab] {
+        BrowserTab.samples(pid: 900, browserName: "Google Chrome", icon: nil, windowOrder: 0, tabs: tabs, active: active, ids: ids)
+    }
+    func app(_ name: String) -> InstalledApp { InstalledApp(url: URL(fileURLWithPath: "/Applications/\(name).app"), path: "/Applications/\(name).app", name: name, searchText: Array(name)) }
+    func visited(_ url: String, _ title: String) -> BrowserHistory.Page { page(URL(string: url)!, title, 5) }
+    @MainActor func opened(_ items: [WindowItem], _ browserTabs: [BrowserTab] = [], apps: [InstalledApp] = [], pages: [BrowserHistory.Page] = [], query: String = "") -> SwitcherModel {
+        let model = SwitcherModel()
+        model.prepareForShow(currentApp: nil); model.apps = apps; model.pages = pages; model.items = items
+        if !browserTabs.isEmpty { model.setTabs(browserTabs, of: 900) }
+        model.query = query
+        return model
+    }
+    @MainActor func titles(_ model: SwitcherModel) -> [String] { model.results.map(\.title) }
+    @MainActor func selected(_ model: SwitcherModel) -> String { model.results[model.selection].title }
+    let notes = window("Plan", pid: 100, app: "Notes"), linear = visited("https://linear.app/", "Linear")
+
+    // What comes first
+    var model = opened([window("Team offsite", app: "Calendar")], apps: [app("Calculator")], query: "calc")
+    check("an app that has what was typed, before a window found by a typo", titles(model), ["Calculator", "Team offsite", "Search Google for “calc”"])
+    check("which is under Other Matches", model.sectionTitles, [0: "Applications", 1: "Other Matches"])
+    model.query = "calndar"; check("without one, the typo finds it as before", titles(model).first, "Team offsite")
+    // Its letters are in "Calendar Calendar" and "Google Calendar Google Chrome" without a typo.
+    check("or by its letters, picked from the title and the app's name", titles(opened([window("Calendar", app: "Calendar")], apps: [app("Calculator")], query: "calc")), ["Calculator", "Calendar", "Search Google for “calc”"])
+    check("in a tab too", titles(opened([window("Google Calendar - Week")], tabs([("Google Calendar - Week", "https://calendar.google.com/")]), apps: [app("Calculator")], query: "calc")).first, "Calculator")
+    let music = window("Spotify Premium", pid: 100, app: "Spotify"), mpi = visited("https://www.example.org/institutes", "MPI for Physics")
+    model = opened([music], pages: [mpi, visited("https://compiler.example.com/", "Explorer")], query: "mpi")
+    check("a page that has what was typed comes before letters scattered through a window's title", titles(model), ["MPI for Physics", "Spotify Premium", "Explorer", "Search Google for “mpi”"])
+    check("under Web", model.sectionTitles, [0: "Web", 1: "Other Matches"])
+    check("without such a page, the window is first as before", titles(opened([music], query: "mpi")), ["Spotify Premium", "Search Google for “mpi”"])
+    check("and before one found by a typo", titles(opened([window("Team offsite", app: "Calendar")], pages: [visited("https://www.example.org/c", "Calculator")], query: "calc")), ["Calculator", "Team offsite", "Search Google for “calc”"])
+    model = opened([window("Meeting notes for the product launch in April", app: "Notes")], pages: [mpi], query: "mpi")
+    check("or letters from words far apart, which aren't initials", titles(model).first, "MPI for Physics")
+    model = opened([window("Shrimpie recipe", pid: 101, app: "Notes"), music], pages: [visited("https://mpi-forum.example.org/", "Forum"), mpi, visited("https://compiler.example.com/", "Explorer")], query: "mpi")
+    check("below a site and an open window that have it, too", titles(model), ["Forum", "Shrimpie recipe", "MPI for Physics", "Spotify Premium", "Explorer", "Search Google for “mpi”"])
+    let explorers = (1...5).map { page(URL(string: "https://compiler.example.com/\($0)")!, "Explorer \($0)", 50) }
+    check("and it's listed even if five others that have the letters are visited more", titles(opened([music], pages: explorers + [mpi], query: "mpi")).first, "MPI for Physics")
+    check("also if only its address has the word, after its domain has the letters", titles(opened([music], pages: [visited("https://compiler.example.com/docs/mpi", "Docs")], query: "mpi")).first, "Docs")
+    for typed in ["com", "mete"] {
+        let cooking = tabs([("Cooking", "https://cooking.example.com/acme/team")])
+        check("“\(typed)” in a tab's “.com” or across its address isn't what was typed", titles(opened([window("Cooking")], cooking, apps: [app("Compressor"), app("Meter")], query: typed)).first, typed == "com" ? "Compressor" : "Meter")
+    }
+    check("nor with a site that starts that way", titles(opened([window("Cooking")], tabs([("Cooking", "https://cooking.example.com/")]), pages: [visited("https://comet.dev/", "Comet")], query: "com")).first, "Comet")
+    // What's open stays first if it fits well too.
+    for (typed, title, name) in [("pr", "Pull requests", "Chrome"), ("vsc", "README.md", "Visual Studio Code"), ("vscode", "README.md", "Visual Studio Code"), ("shop", "webshop", "Cursor"), ("cr", "webshop", "Cursor"), ("gpr", "GitHub Pull Requests", "Arc")] {
+        check("“\(typed)” finds the window before a page", titles(opened([window(title, app: name)], pages: [visited("https://www.example.org/a", "\(typed)x tips")], query: typed)).first, title)
+    }
+    for (typed, title, name, other) in [("pr", "Pull requests", "Chrome", "Preview"), ("shop", "webshop", "Cursor", "Shopify"), ("cr", "webshop", "Cursor", "Creator")] {
+        check("“\(typed)” finds the window before \(other)", titles(opened([window(title, app: name)], apps: [app(other)], query: typed)).first, title)
+    }
+    for title in ["“Linear” plan", "#linear"] {
+        check("a word after a quote or “#” is one, before a website", titles(opened([window(title)], pages: [linear], query: "linear")).first, title)
+    }
+    let pulls = tabs([("Pull requests", "https://github.com/acme/webshop/pulls")])
+    for typed in ["github.com/acme/webshop/pulls", "github.com/acme", "https://github.com/acme/webshop/pulls"] {
+        check("“\(typed)” goes to the tab that has it open", titles(opened([window("Pull requests")], pulls, query: typed)).first, "Pull requests")
+    }
+    for (typed, url) in [("https://a.example.com/list?f[]=1", "https://a.example.com/list?f[]=1"), ("a.example.com/list?f[]=1", "https://a.example.com/list?f[]=1"), ("https://github.com", "https://github.com/")] {
+        check("so does “\(typed)”", titles(opened([window("Tab")], tabs([("Tab", url)]), query: typed)).first, "Tab")
+    }
+    check("but not to one that only has a slash more after the “?”", titles(opened([window("Tab")], tabs([("Tab", "https://example.com/?to=https://shop.example.com/")]), query: "https://example.com/?to=https://shop.example.com")).first,
+          "Open https://example.com/?to=https://shop.example.com")
+    check("a typo comes last, under Other Matches too", titles(opened([window("Mops to buy", pid: 100, app: "Notes")], apps: [app("Email Apps")], pages: [visited("https://maps.example.com/", "Maps")], query: "maps")),
+          ["Maps", "Email Apps", "Mops to buy", "Search Google for “maps”"])
+    check("a site only visited over http opens that way while it's open too", opened([notes, window("Status")], tabs([("Status", "http://router.example.com/status")]), pages: [visited("http://router.example.com/status", "Status")], query: "router.example.com/login").results[0].id,
+          "http://router.example.com/login")
+    let heights = tabs([("CSS tips", "https://blog.example.com/line-heights")])
+    check("but a word of its path doesn't come before a website", titles(opened([window("CSS tips")], heights, pages: [linear], query: "lin")).first, "Linear")
+    for (title, url, page) in [("Plan", "https://docs.example.com/d/1?tab=a#h1", "https://docs.example.com/d/1?tab=a"), ("Inbox (3) - Gmail", "https://mail.google.com/mail/u/0/#inbox/b", "https://mail.google.com/mail/u/0/#inbox")] {
+        check("a page that's open at another place in it isn't listed", titles(opened([window(title)], tabs([(title, url)]), pages: [visited(page, title)], query: title)), [title, "Search Google for “\(title)”"])
+    }
+    model = opened([notes], pages: pages, query: "youtube.com/watch")
+    check("pages that differ after the “?” are listed below the address", titles(model), ["Open youtube.com/watch", "lofi beats - YouTube", "jazz - YouTube", "Search Google for “youtube.com/watch”"])
+    check("an invisible space that was pasted along changes nothing", titles(opened([notes], query: "\u{200B}plan")).first, "Plan")
+    check("VoiceOver tells a page from an app", opened([notes], pages: [linear], query: "linear").results[0].spokenLabel, "Open Linear, linear.app")
+    model = opened([window("Tab1e")], tabs((1...200).map { ("Tab\($0)e", "https://example.com/\($0)") }))
+    let start = Date(); model.query = String(repeating: "e ", count: 5000)
+    check("a term that's pasted 5,000 times is matched once", -start.timeIntervalSinceNow < 0.5, true)
+
+    // Return and ⌘W before everything is there
+    var went: [String] = []
+    model = SwitcherModel(); model.onConfirm = { went.append($0.title) }; model.onOpen = { went.append($0.name) }; model.onOpenPage = { page, _ in went.append(page.absoluteString) }
+    model.prepareForShow(currentApp: nil); _ = model.handle(enter); model.items = [notes]
+    model.prepareForShow(currentApp: nil); model.apps = [app("Notion")]; model.query = "not"; _ = model.handle(enter); model.items = [notes]
+    check("Return waits for the windows", went, ["Plan", "Plan"])
+    model.prepareForShow(currentApp: nil); model.unreadBrowsers = [900]; model.query = "web.dev"; model.items = [notes]; _ = model.handle(enter); model.unreadBrowsers = []
+    check("and if nothing's listed, for the tabs", went.last, "https://web.dev")
+    model.onSwitchToTab = { tab, _ in went.append(tab.title) }
+    for (before, pressesEarly) in [("Delta", true), (nil, true), ("Delta", false)] {
+        var chrome = window("Alpha - Google Chrome"), plan = notes
+        chrome.isCurrent = true; chrome.visitedTabs = ["Alpha", before].compactMap { $0.map { VisitedTab(title: $0) } }; plan.isPrevious = true
+        model.prepareForShow(currentApp: nil); model.unreadBrowsers = [900]
+        if pressesEarly { _ = model.handle(enter) }
+        model.items = [chrome, plan]
+        if !pressesEarly { _ = model.handle(enter) }
+        model.setTabs(tabs([("Alpha", "https://a.example.com/"), ("Delta", "https://d.example.com/")]), of: 900); model.unreadBrowsers = []
+    }
+    check("and for the tab you were on before in this window, but not once there's a row to see", went.suffix(3), ["Delta", "Plan", "Plan"])
+    for presses in 1...5 {
+        model.prepareForShow(currentApp: nil); for _ in 1...presses { model.move(-1) }
+        model.items = [notes, window("Inbox", pid: 101, app: "Mail")]
+        check("↑ \(presses)× before two windows are there", model.selection, presses % 2)
+    }
+    model.prepareForShow(currentApp: nil); model.appPath = { _ in "/Applications/Notes.app" }; model.pins = [Pin(app: "/Applications/Notes.app", appName: "Notes")]
+    model.apps = [app("Maps")]; model.items = [notes]; model.windowClosed(notes)
+    check("with every window closed, what's pinned stays", titles(model), ["Notes"])
+    model.query = "maps"; check("there's still a search", titles(model), ["Maps", "Search Google for “maps”"])
+    model.move(1); check("↓ works", model.selection, 1); model.move(-1); _ = model.handle(enter); check("and so does Return", went.last, "Maps")
+    var closed: [String] = []
+    model = SwitcherModel(); model.onCloseWindow = { closed.append($0.title) }
+    model.prepareForShow(currentApp: nil); model.unreadBrowsers = [900]; model.items = [window("Chat - Google Chrome"), notes]
+    model.selection = 0; model.closeSelected(); check("⌘W leaves a browser's window alone until its tabs are there", closed, [])
+    model.unreadBrowsers = []; model.closeSelected(); check("and closes it if they can't be read", closed, ["Chat - Google Chrome"])
+    let old = model.items; model.windowClosed(old[0]); model.items = old
+    check("a list from before a window closed doesn't bring it back", titles(model), ["Plan"])
+    check("a page that just changed its title is listed once", titles(opened([notes, window("(1) Chat - Google Chrome")], tabs([("Chat", "https://chat.example.com/")]))), ["Plan", "Chat"])
+    check("but another window of the browser keeps its row", titles(opened([notes, window("Settings")], tabs([("Chat", "https://chat.example.com/")]))), ["Plan", "Settings", "Chat"])
+
+    for (front, title) in [(0, "Shop"), (1, "New Tab")] { // the second window had the other title when its tabs were read
+        let new = window("New Tab - Google Chrome"), other = WindowItem(id: "w2", pid: 900, appName: "Google Chrome", title: "\(title) - Google Chrome", element: element, isMinimized: false, isAppHidden: false, windowID: 2)
+        let first = BrowserTab.samples(pid: 900, browserName: "Google Chrome", icon: nil, windowOrder: 1 - front, tabs: [("New Tab", "chrome://newtab/")], active: 1, ids: ["a"])
+        let second = BrowserTab.samples(pid: 900, browserName: "Google Chrome", icon: nil, windowOrder: front, tabs: [(title == "Shop" ? "New Tab" : "Shop", "https://shop.example.com/")], active: 1, ids: ["b"])
+        model = opened([other, new], first + second)
+        check("a tab gets no window that could be another one's", [first, second].filter { model.window(of: $0[0]) == nil }.count, 1)
+    }
+
+    // ⌘W several times
+    let sites = [(title: "Linear", url: "https://linear.app/"), (title: "Weather Berlin", url: "https://weather.example.com/")]
+    model = opened([window("Linear")], tabs(sites), pages: [linear], query: "lin")
+    model.tabClosed(tabs(sites)[0], leaving: tabs([sites[1]]), windows: [window("Weather Berlin")])
+    check("closing a tab selects the next, not its page, which is listed now", [titles(model).first, selected(model)], ["Linear", "Weather Berlin"])
+    for ids in [["1", "2", "3", "4", "5"], []] { // Safari's have none
+        let all = ["A", "B", "C", "D", "E"].map { (title: $0, url: "https://example.com/\($0)") }
+        func without(_ gone: Set<String>, active: Int = 1) -> [BrowserTab] {
+            let left = all.indices.filter { !gone.contains(all[$0].title) }
+            return tabs(left.map { all[$0] }, active: active, ids: ids.isEmpty ? [] : left.map { ids[$0] })
+        }
+        model = opened([window("A")], without([])); model.selection = 3
+        model.tabClosed(without([])[1], leaving: without(["B"]), windows: [window("A")])
+        model.tabClosed(without([])[2], leaving: without(["B", "C"]), windows: [window("A")])
+        check("closing two tabs above leaves the selection", selected(model), "D")
+        model = opened([window("A")], without([])); model.selection = 3
+        model.tabClosed(without([])[3], leaving: without([], active: 4), windows: [window("D")])
+        check("a tab that asks first stays selected", selected(model), "D")
+    }
+    // Tabs that look alike, without IDs.
+    for (pages, place, want) in [(["Mail", "Order", "Docs", "Order"], 1, ["Order", "Docs"]), (["Mail", "New", "New", "New", "Docs"], 1, ["New", "New", "New", "Docs"]), (["Start", "Bank", "Start", "Start", "News"], 2, ["Start", "Start", "News"])] {
+        func read() -> [BrowserTab] { tabs(left.map { ($0, "https://example.com/\($0)") }) }
+        var left = pages, gone: [String] = [], places: [Int] = []
+        model = opened([window(pages[0])], read()); model.selection = place
+        model.onCloseTab = { [unowned model] tab in
+            gone.append(tab.title); places.append(model.selection); left.remove(at: tab.index - 1); model.tabClosed(tab, leaving: read(), windows: [window(pages[0])])
+        }
+        for _ in want { model.closeSelected() }
+        check("⌘W again and again closes one after the other: \(pages)", gone, want)
+        check("with the selection in the same place", Set(places), [place])
+    }
+    func inTwoWindows(_ other: String) -> [BrowserTab] {
+        tabs([("Inbox", "https://mail.example.com/"), ("Bank", "https://bank.example.com/")])
+            + BrowserTab.samples(pid: 900, browserName: "Google Chrome", icon: nil, windowOrder: 1, tabs: [(other, "https://mail.example.com/")], active: 1)
+    }
+    model = opened([window("Inbox")], inTwoWindows("Inbox")); model.selection = 0
+    model.tabClosed(inTwoWindows("Inbox")[0], leaving: inTwoWindows("(1) Inbox"), windows: [window("Inbox")])
+    check("a tab that asks first stays selected while the same page in another window changes its title", selected(model), "Inbox")
+    var chrome = window("Alpha - Google Chrome"), plan = notes
+    chrome.isCurrent = true; chrome.visitedTabs = [VisitedTab(title: "Alpha"), VisitedTab(title: "Delta")]; plan.isPrevious = true
+    func letters(_ titles: String...) -> [BrowserTab] { tabs(titles.map { ($0, "https://\($0.lowercased()).example.com/") }) }
+    model = opened([chrome, plan], letters("Alpha", "Bravo", "Delta"))
+    guard case .tab(let delta) = model.results[model.selection].target else { fatalError() }
+    model.closeSelected(); model.tabClosed(delta, leaving: letters("Alpha", "Bravo"), windows: [chrome, plan])
+    let next = selected(model); model.pages = []
+    check("and the selection stays when more arrives", [delta.title, next, selected(model)], ["Delta", "Bravo", "Bravo"])
+    model.appQuit(900); model.tabClosed(delta, leaving: letters("Alpha", "Bravo"), windows: [chrome, plan]); model.query = "bravo"
+    check("a browser that quit has no tabs, whatever arrives after", titles(model), ["Search Google for “bravo”"])
+
+    // Keyboards
+    model = opened([notes, window("Inbox", pid: 101, app: "Mail")]); closed = []; model.onCloseWindow = { closed.append($0.title) }
+    let panel = SwitcherPanel(model: model)
+    @MainActor func press(_ characters: String, _ plain: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> Bool {
+        panel.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags.union(.command), timestamp: 0, windowNumber: 0, context: nil,
+                                                          characters: characters, charactersIgnoringModifiers: plain, isARepeat: false, keyCode: code)!)
+    }
+    model.selection = 0
+    check("⌘J with Caps Lock on", [press("j", "J", 38, .capsLock), press("J", "J", 38, .capsLock)], [true, true])
+    check("⌘W on a Russian keyboard", [press("w", "ц", 13)], [true]); check("closes the selected window", closed, ["Plan"])
+
+    // Going back, and Setup
+    for (a, b) in [(VisitedTab(title: "Draft A", url: "https://example.com/new"), VisitedTab(title: "Draft B", url: "https://example.com/new")), (VisitedTab(title: "GitHub"), VisitedTab(title: "GitHub - acme/shop"))] {
+        var visits = VisitHistory()
+        for tab in [a, b] { visits.record(.init(pid: 900, windowID: 1, element: element, tab: tab)) }
+        check("two tabs that look alike are two visits", visits.visits.map(\.tab?.title), [b.title, a.title])
+    }
+    var visits = VisitHistory()
+    visits.record(.init(pid: 900, windowID: 1, element: element, tab: VisitedTab(title: "(3) Inbox", url: "https://example.com/")))
+    visits.forget(VisitedTab(title: "(4) Inbox", url: "https://example.com/"), of: 900, in: 1)
+    check("a closed tab is forgotten, whatever its title was", visits.visits.count, 0)
+    let setup = WelcomeModel(); var opensAtLogin = true; setup.loginItemState = { opensAtLogin }
+    setup.refresh(); opensAtLogin = false; setup.refresh()
+    check("Launch at Login turned off in the menu while Setup is open", setup.opensAtLogin, false)
 }
 print(failed == 0 ? "All passed" : "\(failed) failed")
 exit(failed == 0 ? 0 : 1)

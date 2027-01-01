@@ -14,7 +14,7 @@ enum Demo {
     private struct Still {
         let name: String
         let query: String
-        var selectsLast = false
+        var selectsLastApp = false
         var showsPanel = true
         let stage: NSSize
         /// Where the panel's card goes on the stage: its top-left corner, from the stage's top-left corner.
@@ -27,7 +27,7 @@ enum Demo {
     private static let stills = [
         Still(name: "hero", query: "", stage: NSSize(width: 1100, height: 658), card: NSPoint(x: 210, y: 165)),
         Still(name: "tabs", query: "jira", stage: NSSize(width: 820, height: 491), card: NSPoint(x: 70, y: 178)),
-        Still(name: "apps", query: "map", selectsLast: true, stage: NSSize(width: 820, height: 491), card: NSPoint(x: 70, y: 180)),
+        Still(name: "apps", query: "map", selectsLastApp: true, stage: NSSize(width: 820, height: 491), card: NSPoint(x: 70, y: 180)),
         Still(name: "og", query: "", stage: NSSize(width: 1000, height: 525), card: NSPoint(x: 400, y: 112)),
         Still(name: "plain", query: "", showsPanel: false, stage: NSSize(width: 1100, height: 658), card: NSPoint(x: 210, y: 165)),
     ]
@@ -169,7 +169,7 @@ enum Demo {
             if still.showsPanel {
                 await openPanel()
                 if !still.query.isEmpty { searchEditor?.insertText(still.query, replacementRange: NSRange(location: NSNotFound, length: 0)) }
-                if still.selectsLast { press(#selector(NSResponder.moveUp(_:))) }
+                if still.selectsLastApp { for _ in 1...2 { press(#selector(NSResponder.moveUp(_:))) } } // past the Google search
                 card = CGRect(x: still.card.x, y: still.card.y, width: Layout.width, height: model.height)
             }
             await pause(1) // the glass settles

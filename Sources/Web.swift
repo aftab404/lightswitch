@@ -4,13 +4,25 @@ import AppKit
 /// the addresses. A page opens in the browser it was visited in, and the others in the default one.
 enum Web {
     /// The page at `query` if that's an address, and the `limit` likeliest of `pages`. `sites` are the ones whose address
-    /// starts with what was typed. The search is always the last of the others.
-    static func rows(for query: String, in pages: [BrowserHistory.Page], limit: Int) -> (sites: [SwitcherModel.Result], others: [SwitcherModel.Result]) {
+    /// starts with what was typed, and `exact` the others that have it at the start of a word. The search is always the last
+    /// of the rest. `visited` are the pages with the ones that are open, which aren't offered.
+    static func rows(for query: String, in pages: [BrowserHistory.Page], visited all: [BrowserHistory.Page]? = nil, limit: Int)
+        -> (sites: [SwitcherModel.Result], exact: [SwitcherModel.Result], others: [SwitcherModel.Result]) {
         let text = query.trimmingCharacters(in: .whitespaces)
         let icon = browserIcon
-        let typed = address(text).map { SwitcherModel.Result(page: $0, name: "Open \(text)", icon: icon) }
-        let terms = text.split(whereSeparator: \.isWhitespace).map { Array($0) }
-        let visited = BrowserHistory.search(pages, for: terms, limit: limit).filter { $0.page.address != typed?.subtitle }
+        var page = address(text)
+        // A site that was only ever visited over http may not have https.
+        if let https = page, https.scheme == "https", !text.lowercased().hasPrefix("https://") {
+            let domain = PageAddress(https.absoluteString.lowercased()).domain
+            let visited = (all ?? pages).filter { $0.address == domain || $0.address.hasPrefix(domain + "/") }
+            if !visited.isEmpty, visited.allSatisfy({ ([$0.url] + $0.twins).allSatisfy { $0.scheme == "http" } }) { page = url("http://" + text) }
+        }
+        let typed = page.map { SwitcherModel.Result(page: $0, name: "Open \(text)", icon: icon) }
+        // Without the page that was typed. Ones that only differ after the "?", like videos, are others.
+        let visited = BrowserHistory.search(pages, for: Fuzzy.terms(text), limit: limit).filter { match in
+            match.page.address != typed?.subtitle
+                || match.page.address.contains("/") && match.page.url.query != nil && match.page.url.absoluteString != typed?.id
+        }
         func rows(_ matches: [BrowserHistory.Match]) -> [SwitcherModel.Result] {
             matches.map { .init($0.page, icon: $0.page.browser?.icon ?? icon, titleHits: $0.titleHits, subtitleHits: $0.addressHits) }
         }
@@ -18,14 +30,21 @@ enum Web {
         let encoded = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         let search = SwitcherModel.Result(page: URL(string: "https://www.google.com/search?q=" + encoded)!,
                                           name: "Search Google", searchingFor: text, icon: icon)
-        return ((typed.map { [$0] } ?? []) + rows(visited.filter(\.startsAddress)), rows(visited.filter { !$0.startsAddress }) + [search])
+        return ((typed.map { [$0] } ?? []) + rows(visited.filter(\.startsAddress)), rows(visited.filter { !$0.startsAddress && $0.isExact }),
+                rows(visited.filter { !$0.startsAddress && !$0.isExact }) + [search])
+    }
+
+    /// Browsers leave characters like "[" and "|" in addresses. `URL(string:)` encodes those, and then every "%" in the same
+    /// part once more.
+    static func url(_ text: String) -> URL? {
+        text.contains("%") && text.allSatisfy(\.isASCII) ? URL(dataRepresentation: Data(text.utf8), relativeTo: nil) : URL(string: text)
     }
 
     /// The page at `text`, if that's an address rather than something to search for: "youtube.com" or "localhost:3000".
     static func address(_ text: String) -> URL? {
         guard !text.contains(where: \.isWhitespace) else { return nil }
         let hasScheme = ["http://", "https://"].contains { text.lowercased().hasPrefix($0) }
-        guard var parts = URLComponents(string: hasScheme ? text : "https://" + text),
+        guard var parts = url(hasScheme ? text : "https://" + text).flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }),
               let host = parts.host, !host.isEmpty, parts.user == nil else { return nil }
         if hasScheme { return parts.url }
         let labels = host.lowercased().split(separator: ".").map(String.init)

@@ -110,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             MainActor.assumeIsolated {
                 guard let self, self.panel.isVisible else { return }
                 self.model.appQuit(pid)
+                self.model.apps = InstalledApps.launchable // to open it again
             }
         }
         // The panel's place is worked out for the screen it opened on, which may have gone or changed size.
@@ -142,6 +143,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     @objc private func show() {
+        // An alert of Lightswitch's has to be answered first: until then the panel gets no keys, and its list may not arrive.
+        if let alert = NSApp.modalWindow {
+            NSApp.activate()
+            alert.makeKeyAndOrderFront(nil)
+            return
+        }
         let mouse = NSEvent.mouseLocation
         // There can be no screen for a moment while displays are being connected or put to sleep.
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
@@ -175,6 +182,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         heldWindows = nil
         tabCloses = [:]
         let opening = model.showCount
+        // A browser doesn't answer as long as macOS asks the user about it. What waits for its tabs goes ahead without them.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.panel.isVisible, self.model.showCount == opening, !self.tabReads.isEmpty else { return }
+            self.tabReads = []
+        }
         WindowList.fetch { [weak self] items in
             // A slower fetch from an earlier opening mustn't replace this one's list.
             guard let self, self.panel.isVisible, self.model.showCount == opening else { return }
@@ -216,7 +228,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private func switchTo(_ tab: BrowserTab, window: WindowItem?) {
         recordCurrentTab()
         hide()
-        BrowserTabs.select(tab) { selected in
+        let opening = model.showCount, front = NSWorkspace.shared.frontmostApplication?.processIdentifier, start = Date()
+        BrowserTabs.select(tab) { [weak self] selected in
+            // If the browser took long to answer, you may have gone somewhere else meanwhile.
+            let now = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            if Date().timeIntervalSince(start) > 1, self?.model.showCount != opening || now != front && now != tab.pid { return }
             // Once the browser has put the tab's window in front of its others, so its front window is that one. If
             // the tab couldn't be found, its window still comes forward, but you weren't taken to the tab.
             if !selected { NSSound.beep() }
@@ -320,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         hotKey = nil // unregister the old one first
         hotKey = HotKey(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) { [weak self] in
             // While recording, pressing the current shortcut just keeps it.
-            guard let self, !self.recorder.isVisible else { return }
+            guard let self, !self.recorder.isRecording else { return }
             self.toggle()
         }
         return hotKey != nil

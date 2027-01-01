@@ -14,6 +14,8 @@ enum BrowserHistory {
         /// How likely it's the one that's wanted, before anything is typed.
         let score: Double
         fileprivate(set) var lastVisit: Date
+        /// The addresses of the pages that look the same, which are listed as this one.
+        fileprivate(set) var twins: [URL] = []
         fileprivate let titleText: Fuzzy.Text
         fileprivate let addressText: Fuzzy.Text
         fileprivate let topLevelDomain: Range<Int>?
@@ -51,10 +53,21 @@ enum BrowserHistory {
     static func checkAccess(to browser: Browser, completion: @escaping @MainActor (Bool) -> Void) {
         Accessibility.clearOldDataEntry()
         DispatchQueue.global(qos: .userInitiated).async {
-            let file = historyFile(of: browser).map { open($0.path, O_RDONLY) } ?? -1
-            if file >= 0 { close(file) }
-            DispatchQueue.main.async { completion(file >= 0) }
+            // A browser that was never opened has no files yet, and nothing to allow. "Local State" says whose history it is,
+            // so that has to be readable too.
+            let history = historyFile(of: browser)
+            let state = history?.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Local State")
+            let isReadable = [state, history].allSatisfy { [nil, ENOENT].contains(openError($0)) }
+            DispatchQueue.main.async { completion(isReadable) }
         }
+    }
+
+    /// Why `file` can't be read, or nil if it can. Only opening it says what macOS allows.
+    private static func openError(_ file: URL?) -> Int32? {
+        guard let file else { return EINVAL }
+        let opened = open(file.path, O_RDONLY)
+        guard opened < 0 else { return close(opened) == 0 ? nil : errno }
+        return errno
     }
 
     /// The one of the profile that was used last, where pages open.
@@ -82,10 +95,15 @@ enum BrowserHistory {
                 let file = historyFile(of: browser)
                 let changed = file.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date }
                 let read = changed != nil && changed == last ? nil : file.flatMap { read($0, of: browser) }
+                let isGone = read == nil && openError(file) != nil
                 DispatchQueue.main.async {
                     reading.remove(browser.id)
-                    // Turned off meanwhile. Or it couldn't be read, maybe because the browser was just writing it: next time, then.
-                    guard Browser.isOn(.websites, in: browser.id), let read else { return }
+                    guard Browser.isOn(.websites, in: browser.id) else { return } // turned off meanwhile
+                    guard let read else {
+                        // Deleted or not allowed any more. Otherwise the browser may just have been writing it: next time, then.
+                        if isGone, histories.removeValue(forKey: browser.id) != nil { onUpdate() }
+                        return
+                    }
                     let removed = removed
                     histories[browser.id] = (changed, removed.isEmpty ? read : read.filter { !isRemoved($0, in: removed) })
                     onUpdate()
@@ -122,7 +140,7 @@ enum BrowserHistory {
         var found: [(url: URL, title: String, score: Double, lastVisit: Date)] = []
         var status = sqlite3_step(statement)
         while status == SQLITE_ROW {
-            if let text = sqlite3_column_text(statement, 0).map({ String(cString: $0) }), let url = URL(string: text), !isGoogleSearch(url) {
+            if let text = sqlite3_column_text(statement, 0).map({ String(cString: $0) }), let url = Web.url(text), !isGoogleSearch(url) {
                 let title = sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? ""
                 let visits = Double(sqlite3_column_int64(statement, 2)), typed = Double(sqlite3_column_int64(statement, 3))
                 let lastVisit = Date(timeIntervalSince1970: Double(sqlite3_column_int64(statement, 4)) / 1_000_000 - epoch)
@@ -141,6 +159,7 @@ enum BrowserHistory {
             let page = Page(url: url, title: title, score: score, lastVisit: lastVisit, browser: browser)
             if let place = places["\(page.address)\n\(page.title)"] {
                 pages[place].lastVisit = max(pages[place].lastVisit, lastVisit)
+                pages[place].twins.append(url)
             } else {
                 places["\(page.address)\n\(page.title)"] = pages.count
                 pages.append(page)
@@ -164,7 +183,9 @@ enum BrowserHistory {
 
     /// Doesn't suggest the page any more, until it's visited again. The browser's own history stays as it is.
     static func remove(_ url: URL) {
-        removed[fingerprint(of: url)] = Date()
+        // With the ones that are listed as this one: any of them can be the likeliest the next time.
+        let twins = histories.values.flatMap(\.pages).filter { $0.url == url }.flatMap(\.twins)
+        removed.merge(([url] + twins).map { (fingerprint(of: $0), Date()) }) { $1 }
         histories = histories.mapValues { ($0.changed, $0.pages.filter { $0.url != url }) }
     }
 
@@ -187,25 +208,36 @@ enum BrowserHistory {
         let addressHits: Set<Int>
         /// Whether the address starts with one of the terms, as when typing it in an address bar.
         let startsAddress: Bool
+        /// Whether every term starts a word of the title or the address, rather than being somewhere in the domain.
+        let isExact: Bool
     }
 
-    /// The likeliest `limit` of `pages` that have every term.
+    /// The likeliest `limit` of `pages` that have every term, the ones that only have some inside their domain last.
     static func search(_ pages: [Page], for terms: [[Character]], limit: Int) -> [Match] {
         var found: [(score: Double, match: Match)] = []
         for page in pages {
             var score = page.score
             var titleHits: Set<Int> = [], addressHits: Set<Int> = []
-            var isSite = true, startsAddress = false
+            var isSite = true, startsAddress = false, isExact = true
             let isMatch = terms.allSatisfy { term in
-                let unbroken = Fuzzy.substringMatch(term, in: page.addressText) { start in
-                    // Anywhere in the domain, but not from ".com" on, and at the start of a word after it.
-                    start < page.domainLength ? page.topLevelDomain?.contains(start) != true : page.addressText.bonus[start] > 0
+                // Anywhere in the domain, but not from ".com" on, and at the start of a word after it. Where it counts most,
+                // even if a capital further on ("github.com/acme/GitHub") scores a point more.
+                func inDomain(_ start: Int) -> Bool { start < page.domainLength && page.topLevelDomain?.contains(start) != true }
+                var unbroken = Fuzzy.substringMatch(term, in: page.addressText) { start in
+                    start < page.domainLength ? inDomain(start) : page.addressText.bonus[start] > 0
+                }
+                if let found = unbroken, found.positions[0] > 0 {
+                    unbroken = Fuzzy.substringMatch(term, in: page.addressText) { $0 == 0 }
+                        ?? Fuzzy.substringMatch(term, in: page.addressText, allowedStart: inDomain) ?? found
                 }
                 if unbroken?.positions[0] == 0 { startsAddress = true }
                 let inAddress = unbroken ?? lettersOfDomain(term, of: page)
-                let inTitle = Fuzzy.substringMatch(term, in: page.titleText) { page.titleText.bonus[$0] > 0 }
+                let inTitle = Fuzzy.substringMatch(term, in: page.titleText, allowedStart: page.titleText.startsWord)
                 titleHits.formUnion(inTitle?.positions ?? [])
                 addressHits.formUnion(inAddress?.positions ?? [])
+                if inTitle == nil, unbroken == nil || Fuzzy.substringMatch(term, in: page.addressText, allowedStart: {
+                    page.addressText.bonus[$0] > 0 && page.topLevelDomain?.contains($0) != true
+                }) == nil { isExact = false }
                 // As in an address bar, the start of the address counts most, then the rest of the domain.
                 let start = inAddress?.positions[0] ?? page.domainLength
                 score *= start == 0 ? 4 : start < page.domainLength ? 2 : 1
@@ -215,15 +247,18 @@ enum BrowserHistory {
             guard isMatch else { continue }
             // The site itself before the pages on it, if that's all that was typed.
             if isSite, page.address.count == page.domainLength { score *= 4 }
-            found.append((score, Match(page: page, titleHits: titleHits, addressHits: addressHits, startsAddress: startsAddress)))
+            found.append((score, Match(page: page, titleHits: titleHits, addressHits: addressHits, startsAddress: startsAddress, isExact: isExact)))
         }
-        return found.sorted { $0.score > $1.score }.prefix(limit).map(\.match)
+        return found.sorted {
+            let fits = ($0.match.isExact || $0.match.startsAddress, $1.match.isExact || $1.match.startsAddress)
+            return fits.0 == fits.1 ? $0.score > $1.score : fits.0
+        }.prefix(limit).map(\.match)
     }
 
     /// Letters picked from the domain, from its first one on, as in "yt" for "youtube.com".
     private static func lettersOfDomain(_ term: [Character], of page: Page) -> Fuzzy.Match? {
-        guard term.count > 1, let end = page.topLevelDomain?.lowerBound,
-              let match = Fuzzy.match(term, in: page.addressText.part(0 ..< end)), match.positions[0] == 0 else { return nil }
-        return match
+        guard term.count > 1, let end = page.topLevelDomain?.lowerBound, end > 0, Fuzzy.normalized(term[0]) == page.addressText.normalized[0],
+              let rest = Fuzzy.match(Array(term.dropFirst()), in: page.addressText.part(1 ..< end)) else { return nil }
+        return Fuzzy.Match(score: rest.score, positions: [0] + rest.positions.map { $0 + 1 })
     }
 }

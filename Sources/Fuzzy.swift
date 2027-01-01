@@ -18,6 +18,12 @@ enum Fuzzy {
         String(character).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).first ?? character
     }
 
+    /// What was typed, each word once: pasted text can repeat one a thousand times. It can also come with invisible spaces.
+    static func terms(_ query: String) -> [[Character]] {
+        var seen: Set<[Character]> = []
+        return query.split { $0.isWhitespace || $0 == "\u{200B}" }.map { Array($0) }.filter { seen.insert($0).inserted }
+    }
+
     /// Text prepared for matching once, for lists searched on every keystroke (a few hundred browser tabs).
     struct Text {
         let normalized: [Character]
@@ -31,6 +37,12 @@ enum Fuzzy {
         private init(normalized: [Character], bonus: [Int]) {
             self.normalized = normalized
             self.bonus = bonus
+        }
+
+        /// Whether a word starts at `j`, also after a quote, "#" or emoji. Any letter of a script without capitals can start
+        /// one: Chinese, Japanese and Thai have no spaces between words, and Korean often doesn't.
+        func startsWord(_ j: Int) -> Bool {
+            bonus[j] > 0 || !(normalized[j - 1].isLetter || normalized[j - 1].isNumber) || normalized[j].isLetter && !normalized[j].isCased
         }
 
         /// Just the characters in `range`.

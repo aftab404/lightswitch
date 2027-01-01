@@ -25,7 +25,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Lightswitch reads the tabs open in your browser so you can search them and switch to one.</string>
+	<string>Lightswitch reads the tabs open in your browser so you can search them, switch to one or close it.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

@@ -562,8 +562,10 @@ enum WindowList {
         // Services, the same route as clicking the app in the Dock. An app's own row always goes that way too:
         // Launch Services sends a running app a reopen event, so one without windows, such as Chrome after its
         // last tab closed, opens a new window as it would from the Dock, instead of just becoming active.
+        let element = AXUIElementCreateApplication(item.pid)
+        AXUIElementSetMessagingTimeout(element, 0.3) // it may hang
         let madeFrontmost = Accessibility.allows(app?.bundleIdentifier) && AXUIElementSetAttributeValue(
-            AXUIElementCreateApplication(item.pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue
+            element, kAXFrontmostAttribute as CFString, kCFBooleanTrue
         ) == .success
         if !madeFrontmost || item.element == nil, let url = app?.bundleURL {
             let configuration = NSWorkspace.OpenConfiguration()
@@ -645,7 +647,10 @@ struct VisitHistory {
 
     /// Forgets being on `tab`, which was closed, in `window` if known, so the visit before it counts instead.
     mutating func forget(_ tab: VisitedTab, of pid: pid_t, in window: CGWindowID?) {
-        visits.removeAll { $0.pid == pid && (window == nil || $0.windowID == window) && $0.tab?.isSame(as: tab) == true }
+        visits.removeAll { visit in
+            guard visit.pid == pid, window == nil || visit.windowID == window, let visited = visit.tab else { return false }
+            return visited.isSame(as: tab) || visited.url != nil && visited.url == tab.url // whatever its title was then
+        }
     }
 
     /// Moves the last window you were in, other than `current`, to just below it and marks it to be preselected, with

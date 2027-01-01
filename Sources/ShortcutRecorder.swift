@@ -22,7 +22,8 @@ final class ShortcutRecorder: NSObject, NSWindowDelegate {
     private var monitor: Any?
     private var previousApp: NSRunningApplication?
 
-    var isVisible: Bool { window.isVisible }
+    /// Not while it's open behind another window.
+    var isRecording: Bool { window.isKeyWindow }
 
     override init() {
         super.init()

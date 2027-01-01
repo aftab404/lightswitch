@@ -15,7 +15,8 @@ struct PageAddress {
         var host = components?.host ?? ""
         if host.hasPrefix("www.") { host.removeFirst(4) }
         domain = BrowserTab.domain(of: components)
-        let path = components?.path ?? ""
+        // `path` is empty if it isn't UTF-8 ("/caf%E9").
+        let path = components.map { $0.path.isEmpty ? $0.percentEncodedPath : $0.path } ?? ""
         text = host.isEmpty ? url : path == "/" ? domain : domain + path // about:blank, file:///…
         topLevelDomain = host.lastIndex(of: ".").flatMap { dot in
             // Not the last part of an IP address.
@@ -51,6 +52,8 @@ struct BrowserTab {
     let tabID: String?
     /// The host without "www." (and with any port), for the row's second line.
     let domain: String
+    /// The domain and path.
+    let address: String
     /// "domain · Browser name".
     let subtitle: String
     /// Where the browser name starts in `subtitle`.
@@ -66,15 +69,17 @@ struct BrowserTab {
     /// or "com" would match nearly every tab.
     let topLevelDomain: Range<Int>?
 
-    var id: String { "tab-\(pid)-\(window)-\(index)" }
+    /// Not by its place, which the next tab has once one before it closes.
+    let id: String
 
-    /// Whether `other` is this tab, as read at another time, still in the same place.
+    /// Whether `other` is this tab, as read at another time. Without an ID to tell, it has to be in the same place.
     fileprivate func isSame(as other: BrowserTab) -> Bool {
-        isInSameWindow(as: other) && index == other.index && url == other.url && title == other.title
+        if let tabID, let otherID = other.tabID { return tabID == otherID }
+        return isInSameWindow(as: other) && index == other.index && url == other.url && title == other.title
     }
 
     /// A window that goes by position can have another one by now, unless its ID is known.
-    fileprivate func isInSameWindow(as other: BrowserTab) -> Bool {
+    func isInSameWindow(as other: BrowserTab) -> Bool {
         windowID == nil ? window == other.window : windowID == other.windowID
     }
 
@@ -93,9 +98,13 @@ struct BrowserTab {
         self.url = url
         let tabID = window.tabIDs.indices.contains(index - 1) ? window.tabIDs[index - 1] : ""
         self.tabID = tabID.isEmpty ? nil : tabID
+        // Without one: what it shows, and how many tabs after it in the window show the same, so closing it leaves theirs.
+        let twins = tabID.isEmpty ? window.tabs.dropFirst(index).filter { $0.url == url && $0.title == title }.count : 0
+        id = "tab-\(browser.pid)-\(window.ref)-\(tabID.isEmpty ? "\(twins) \(url) \(title)" : tabID)"
 
         let address = PageAddress(url)
         domain = address.domain
+        self.address = address.text
         topLevelDomain = address.topLevelDomain
         self.title = title.isEmpty ? (address.text.isEmpty ? "Untitled" : address.text) : title
         subtitle = domain.isEmpty ? browser.name : domain + " · " + browser.name
@@ -149,7 +158,8 @@ struct VisitedTab {
 
     /// Whether `other` is the same tab, seen at another time.
     func isSame(as other: VisitedTab) -> Bool {
-        if let url, let otherURL = other.url { return url == otherURL }
+        if let url, let otherURL = other.url, url != otherURL { return false }
+        if url == nil, other.url == nil { return title == other.title }
         return Self.fit(title, tabTitle: other.title) != nil || Self.fit(other.title, tabTitle: title) != nil
     }
 
@@ -208,7 +218,7 @@ enum BrowserTabs {
                     switch result {
                     case .success(let tabs):
                         loggedErrors[browser.pid] = nil
-                        onUpdate(browser.pid, tabs)
+                        onUpdate(browser.pid, Browser.isOn(.tabs, in: browser.bundleID) ? tabs : nil) // or turned off meanwhile
                     case .failure(let failure):
                         onUpdate(browser.pid, nil)
                         // Most likely the user said no to the permission prompt. The window rows stay, so just log it.
@@ -251,7 +261,9 @@ enum BrowserTabs {
             var selected = false
             do {
                 guard let browser else { throw AppleEventError(code: Int(procNotFound)) }
-                guard let target = counterparts(of: tab, in: try read(browser, askingPermission: false)).first else {
+                // Two Dia windows may both have it.
+                let found = counterparts(of: tab, in: try read(browser, askingPermission: false))
+                guard let target = found.first(where: { $0.isInSameWindow(as: tab) }) ?? found.first else {
                     throw AppleEventError(code: Int(errAENoSuchObject))
                 }
                 let events = AppleEvents(pid: tab.pid)
@@ -294,17 +306,25 @@ enum BrowserTabs {
             do {
                 guard let browser else { throw AppleEventError(code: Int(procNotFound)) }
                 var tabs = try read(browser, askingPermission: false)
-                // Two drafts or searches can share an address, and closing the wrong one could lose work, so the title
-                // has to be the same too. If the page has changed it since, the fresh tabs show the new one.
-                if let target = counterparts(of: tab, in: tabs).first, target.title == tab.title {
+                // Two drafts or searches can share an address, and closing the wrong one could lose work, so the title or
+                // the tab's ID has to be the same too. And its window: if two changed places during the read, the tab's
+                // place is one in the other window. If not, the fresh tabs show what it is now.
+                if let target = counterparts(of: tab, in: tabs).first(where: { $0.isInSameWindow(as: tab) }),
+                   target.title == tab.title || tab.tabID != nil && target.tabID == tab.tabID && target.url == tab.url {
                     let window = target.window.specifier
                     try AppleEvents(pid: tab.pid).send(target.dialect.close, .element(target.dialect.tab, index: target.index, of: window))
                     // The browser may take a moment to let go of it.
                     let deadline = Date() + 0.5
                     while tabs.contains(where: { $0.isSame(as: target) }), Date() < deadline {
                         usleep(50_000)
-                        tabs = try read(browser, askingPermission: false)
+                        do {
+                            tabs = try read(browser, askingPermission: false)
+                        } catch let error as AppleEventError where error.code == AppleEventError.changedWhileReading {
+                            continue // it may have gone just then
+                        }
                     }
+                    // If it went in the middle of that read, its whole window is missing from it.
+                    tabs = (try? read(browser, askingPermission: false)) ?? tabs
                     outcome = tabs.contains { $0.isSame(as: target) } ? .stillOpen : .closed
                 }
                 result = tabs
@@ -317,9 +337,11 @@ enum BrowserTabs {
 
     private static let closing = DispatchQueue(label: "Lightswitch.closing-tabs", qos: .userInitiated)
 
-    /// What could be `tab` in a newer read of its browser, likeliest first: the tabs in the same window with the same
-    /// address, the ones with the same title too before the others, nearest its old place.
+    /// What could be `tab` in a newer read of its browser, likeliest first: the one with its ID, or where there are none,
+    /// the tabs in the same window with the same address, the ones with the same title too before the others, nearest its
+    /// old place.
     private static func counterparts(of tab: BrowserTab, in tabs: [BrowserTab]) -> [BrowserTab] {
+        if let id = tab.tabID, tabs.contains(where: { $0.tabID != nil }) { return tabs.filter { $0.tabID == id } }
         func distance(_ other: BrowserTab) -> (Int, Int) {
             (other.title == tab.title ? 0 : 1, abs(other.index - tab.index))
         }
@@ -375,7 +397,7 @@ enum BrowserTabs {
         let active = try events.get(.property(Code.activeTabIndex, of: windows)).listItems
         let titles = try events.get(.property(Code.name, of: tabs)).listItems
         let urls = try events.get(.property(Code.chromiumURL, of: tabs)).listItems
-        // Only pins need these, so without them the tabs are still listed.
+        // Without these the tabs are still listed, and told apart by what they show.
         let tabIDs = (try? events.get(.property(Code.id, of: tabs)).listItems) ?? []
         // A window opened or closed between two of the events.
         guard [names.count, active.count, titles.count, urls.count].allSatisfy({ $0 == ids.count }) else {

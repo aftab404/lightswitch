@@ -40,6 +40,7 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
                 window?.center()
             }
             // Permissions and shortcuts change in System Settings, which tells nobody.
+            poll?.invalidate() // the window can be open but hidden
             poll = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.model.refresh() }
             }
@@ -199,7 +200,6 @@ final class WelcomeModel: ObservableObject {
         hasOpenedSwitcher = false
         browsers = Browser.installed.map(row)
         shortcutProblem = nil
-        opensAtLogin = loginItemState()
         refresh(announcing: false)
         checkBrowsers()
     }
@@ -216,6 +216,7 @@ final class WelcomeModel: ObservableObject {
         shortcutIsReady = !isShortcutTaken && isShortcutRegistered()
         canUseAlternative = shortcut != Self.alternative && !Self.alternative.isTakenBySystem
         if shortcutIsReady { shortcutProblem = nil }
+        opensAtLogin = loginItemState()
         for row in browsers { check(row, all: !announcing) }
         // With access to some apps only, the user may still be choosing more.
         if announcing && ((grantedAccess == .allApps && hadAccess != .allApps) || (shortcutIsReady && !wasReady)) {
@@ -331,19 +332,20 @@ final class WelcomeModel: ObservableObject {
         if let row = browsers.first(where: { $0.id == browser.id }) { check(row, all: true) }
     }
 
-    /// Finds out what macOS allows in the browser. Without `all`, only what it didn't before, or if the browser was opened.
+    /// Finds out what macOS allows in the browser. Without `all`, its tabs only if it didn't before, or if the browser was
+    /// opened. Its history can turn up at any time.
     private func check(_ row: BrowserRow, all: Bool) {
         guard row.isAttached else { return }
         let id = row.id, pid = pid(of: row.browser)
         if pid != row.pid { update(id) { ($0.pid, $0.tabsAccess) = (pid, .checking) } }
         // One that started before the user clicked Allow… mustn't hide the prompt's progress.
-        if row.tabs, let pid, row.tabsAccess != .asking, all || pid != row.pid || row.tabsAccess == .checking, checking.insert(id).inserted {
+        if row.tabs, let pid, row.tabsAccess != .asking, all || pid != row.pid || row.tabsAccess != .allowed, checking.insert(id).inserted {
             BrowserTabs.permission(of: pid, ask: false) { [weak self] permission in
                 self?.checking.remove(id)
                 self?.update(id) { if $0.tabsAccess != .asking { $0.tabsAccess = Access(permission) } }
             }
         }
-        if row.websites, all || row.historyIsReadable != true, checking.insert(id + " history").inserted {
+        if row.websites, checking.insert(id + " history").inserted {
             BrowserHistory.checkAccess(to: row.browser) { [weak self] isReadable in
                 self?.checking.remove(id + " history")
                 guard isReadable != row.historyIsReadable else { return }
@@ -387,10 +389,11 @@ final class WelcomeModel: ObservableObject {
         case .nothing where permission == .protectionOverride:
             return "macOS only lets apps read window titles and bring a window to the front through this permission. Its warnings "
                 + "list everything an app could do with it. Lightswitch uses it to read window titles and see which window "
-                + "you're in, and to bring forward or close the one you pick. What it reads never leaves your Mac."
+                + "you're in, and to bring forward, minimize or close the one you pick. What it reads never leaves your Mac."
         case .nothing:
             return "macOS only lets apps read window titles and bring a window to the front through \(permission.name). "
-                + "Lightswitch uses it for exactly that."
+                + "Lightswitch uses it to read window titles and see which window you're in, and to bring forward, minimize or "
+                + "close the one you pick."
         }
     }
 
@@ -416,8 +419,8 @@ final class WelcomeModel: ObservableObject {
     var browsersDetail: String {
         browsers.isEmpty
             ? "Lightswitch works with Chrome, Safari, Brave, Dia, Edge, Vivaldi and Chromium. None is on this Mac."
-            : "Attach a browser to find its open tabs and the websites you visit. Lightswitch then reads its tabs and history when "
-                + "you open it. It keeps no copy, and what it reads never leaves your Mac."
+            : "Attach a browser to find its open tabs and, except in Safari and Dia, the websites you visit. Lightswitch reads them "
+                + "when you open it and saves only what you pin or remove. What it reads never leaves your Mac."
     }
 }
 

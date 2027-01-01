@@ -120,7 +120,7 @@ do {
     let info = still("tabs")
     let card = cardEdges(info, scale: canvas.drawStill(info))
     let bottom = canvas.text("Your browser tabs too, even by address", size: 52, weight: .bold, top: 60)
-    canvas.text("Chrome, Safari, Arc, Brave, Edge, Vivaldi and Chromium.\nEach browser window is listed as its tabs, current tab first.",
+    canvas.text("Chrome, Safari, Brave, Dia (beta), Edge, Vivaldi and Chromium.\nEach browser window is listed as its tabs, current tab first.",
                 size: 24, color: soft, top: bottom + 18, lineSpacing: 4)
     canvas.text("“jira” matches the address, so it finds Jira tabs whatever their titles say", size: 22,
                 color: NSColor.white.withAlphaComponent(0.6), top: card.bottom + 56)
@@ -143,7 +143,7 @@ do {
     icon.draw(in: canvas.rect(x: (canvas.width - 132) / 2, top: 74, width: 132, height: 132))
     canvas.text("Free, open source and private", size: 52, weight: .bold, top: 214)
     let tiles = [
-        ("No network, no tracking", "No accounts and no analytics. Window titles and tabs never leave your Mac."),
+        ("No tracking", "No accounts and no analytics. Window titles and tabs never leave your Mac."),
         ("MIT licensed", "Every line is on GitHub. Read it, or build it yourself with one command."),
         ("Native and light", "A small Swift app with no dependencies, idle at 0% CPU until you call it."),
         ("Free download", "macOS 14 or later, Apple silicon and Intel. No account, no trial, no upsell."),

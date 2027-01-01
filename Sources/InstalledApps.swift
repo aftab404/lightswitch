@@ -57,7 +57,7 @@ enum InstalledApps {
     /// and opening Lightswitch from itself would do nothing useful.
     static var launchable: [InstalledApp] {
         var running = Set(NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular }
+            .filter { $0.activationPolicy == .regular && !$0.isTerminated }
             .compactMap { $0.bundleURL?.resolvingSymlinksInPath().path })
         running.insert(Bundle.main.bundleURL.resolvingSymlinksInPath().path)
         return all.filter { !running.contains($0.path) }

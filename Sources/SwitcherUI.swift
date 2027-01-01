@@ -82,7 +82,8 @@ final class SwitcherModel: ObservableObject {
         }
 
         init(_ page: BrowserHistory.Page, icon: NSImage?, titleHits: Set<Int>, subtitleHits: Set<Int>) {
-            target = .page(page.url, name: "Open \(page.title)", browser: page.browser)
+            // With its address, or an app and its website would sound the same.
+            target = .page(page.url, name: "Open \(page.title)" + (page.title == page.address ? "" : ", \(page.address)"), browser: page.browser)
             id = page.url.absoluteString
             title = page.title
             subtitle = page.address
@@ -131,6 +132,7 @@ final class SwitcherModel: ObservableObject {
             guard query != oldValue else { return }
             selectionMovedByUser = true
             pendingPick = nil
+            pendingMoves = 0
             refilter()
         }
     }
@@ -149,16 +151,24 @@ final class SwitcherModel: ObservableObject {
 
     var items: [WindowItem] = [] {
         didSet {
-            // A window list read before an app quit can arrive after.
-            if !quit.isEmpty { items.removeAll { quit.contains($0.pid) } }
+            if !items.isEmpty { isListed = true }
+            // A window list read before an app quit or a window closed can arrive after.
+            if !quit.isEmpty || !closed.isEmpty { items.removeAll { quit.contains($0.pid) || closed.contains($0.windowID) } }
             keepingSelection {
                 matchTabWindows()
                 placePins()
                 refilter()
             }
+            if !items.isEmpty, pendingMoves != 0 {
+                let pick = pendingPick // pressed after them
+                move(pendingMoves)
+                (pendingMoves, pendingPick) = (0, pick)
+            }
             pickIfReady()
         }
     }
+    /// Whether the windows are there. Once they are, closing all of them can leave none.
+    private var isListed = false
     /// Installed apps to offer when the query matches them.
     var apps: [InstalledApp] = [] {
         didSet { keepingSelection { refilter() } }
@@ -230,6 +240,8 @@ final class SwitcherModel: ObservableObject {
     /// Apps that quit while the panel was open, whose windows and tabs mustn't come back with a list or read that
     /// started before.
     private var quit: Set<pid_t> = []
+    /// The same for windows closed from the panel.
+    private var closed: Set<CGWindowID> = []
     /// What VoiceOver was last given to say. nil has it say the selected row even if that sounds the same.
     private var announced: String?
     private var isAnnouncingSoon = false
@@ -251,7 +263,9 @@ final class SwitcherModel: ObservableObject {
 
     func prepareForShow(currentApp: pid_t?) {
         currentAppPID = currentApp
+        isListed = false
         pendingPick = nil
+        pendingMoves = 0
         appPaths = [:]
         permissionNotice = Accessibility.notice
         query = ""
@@ -261,6 +275,7 @@ final class SwitcherModel: ObservableObject {
         items = []
         selectionMovedByUser = false
         quit = []
+        closed = []
         announced = nil
         showCount += 1
     }
@@ -289,13 +304,12 @@ final class SwitcherModel: ObservableObject {
 
     /// Where `row` is in `results` now. A window that's listed as its tabs now is there as its current tab.
     private func row(of row: Result) -> Int? {
-        // A tab's ID is its place, which another tab can have by now.
-        if let index = results.firstIndex(where: { $0.id == row.id && $0.title == row.title }) { return index }
+        if let index = results.firstIndex(where: { $0.id == row.id }) { return index }
         if case .tab(let tab) = row.target, let index = results.firstIndex(where: {
             guard case .tab(let other) = $0.target else { return false }
             return other.pid == tab.pid && other.url == tab.url && other.title == tab.title
+                && (tab.tabID != nil || other.isInSameWindow(as: tab))
         }) { return index }
-        if let index = results.firstIndex(where: { $0.id == row.id }) { return index }
         guard case .window(let item) = row.target, let window = windowOrder(of: item) else { return nil }
         return results.firstIndex {
             guard case .tab(let tab) = $0.target else { return false }
@@ -346,6 +360,15 @@ final class SwitcherModel: ObservableObject {
                 rows[best.0] = item
                 unmatched[best.0] = nil
             }
+            // A page can change its title between the two reads. If that leaves one window on each side, it's the same one.
+            // Not without the browser's name in its title, like Safari's Settings. shortcut: no Safari window has it, so one
+            // that just changed its title is listed beside its tabs, until something else tells it from Settings.
+            let left = items.filter { item in item.pid == pid && item.element != nil && !rows.values.contains { $0.id == item.id } }
+            if let item = left.first, let (window, tab) = unmatched.first, left.count == 1, unmatched.count == 1,
+               item.title.contains(" - " + item.appName.prefix { $0 != " " }), // "Brave Browser" is "Brave" there
+               // Nor if two windows had the same title: one of them may have the other's tabs already.
+               !rows.values.contains(where: { BrowserTabs.windowFit($0, tab) != nil }),
+               !browserTabs.contains(where: { BrowserTabs.windowFit(item, $0) != nil }) { rows[window] = item }
             tabWindowRows[pid] = rows
         }
     }
@@ -356,11 +379,16 @@ final class SwitcherModel: ObservableObject {
     }
 
     func move(_ delta: Int) {
+        guard isListed else {
+            pendingPick = nil
+            pendingMoves += delta
+            return
+        }
         guard !results.isEmpty else { return }
         selectionMovedByUser = true
         pendingPick = nil
         announced = nil // two windows can have the same title
-        selection = (selection + delta + results.count) % results.count
+        selection = (selection + delta % results.count + results.count) % results.count
     }
 
     func confirm() {
@@ -402,19 +430,22 @@ final class SwitcherModel: ObservableObject {
     /// Browsers whose tabs are still being read. A tab pinned in one can't be found yet.
     var unreadBrowsers: Set<pid_t> = [] {
         didSet {
-            pickIfReady()
             // The web's rows wait for every tab.
             if unreadBrowsers.isEmpty, !oldValue.isEmpty, !query.isEmpty { keepingSelection { refilter() } }
+            pickIfReady()
         }
     }
     /// The number pressed with ⌘ before its row was there. The panel opens with ⌘ down already, so that's easily done.
+    /// Return is 0: the selected row, which waits for the windows too.
     private var pendingPick: Int?
+    /// How far the selection was moved before there was a list.
+    private var pendingMoves = 0
     /// Changes when a row is pinned or unpinned.
     @Published private(set) var pinChanges = 0
 
     /// ⌘P: pins the selected row to the top of the list, below the ones pinned before, or unpins it.
     func togglePin() {
-        guard results.indices.contains(selection), !items.isEmpty else {
+        guard results.indices.contains(selection), isListed else {
             NSSound.beep()
             return
         }
@@ -440,21 +471,27 @@ final class SwitcherModel: ObservableObject {
         selection = min(place ?? position, max(results.count - 1, 0))
     }
 
-    /// ⌘1 to ⌘9: goes to the row with that number, once it's there.
+    /// ⌘1 to ⌘9, or 0 for Return: goes to the row with that number, or the selected one, once it's there.
     func pick(_ number: Int) {
         pendingPick = number
-        pickIfReady()
+        pickIfReady(isLate: false)
     }
 
-    private func pickIfReady() {
-        guard let number = pendingPick, !items.isEmpty else { return }
-        let index = number - 1
+    /// `isLate` if the key was pressed earlier.
+    private func pickIfReady(isLate: Bool = true) {
+        guard let number = pendingPick, isListed else { return }
+        let index = number == 0 ? selection : number - 1
+        // What was typed can still be in a tab, or an address.
+        if number == 0, results.isEmpty, !unreadBrowsers.isEmpty { return }
+        // Before there was a row to see, Return is for where you were before, which can be another tab of the window you're in.
+        if number == 0, isLate, !selectionMovedByUser,
+           items.contains(where: { $0.isCurrent && $0.visitedTabs.count > 1 && unreadBrowsers.contains($0.pid) }) { return }
         // Until its browser's tabs are read, a pinned tab's row is one of the browser's windows.
-        if query.isEmpty, pins.indices.contains(index), pins[index].url != nil, !foundPins.contains(pins[index].id),
+        if number > 0, query.isEmpty, pins.indices.contains(index), pins[index].url != nil, !foundPins.contains(pins[index].id),
            unreadBrowsers.contains(where: { path(of: $0) == pins[index].app }) { return }
         pendingPick = nil
         guard results.indices.contains(index) else {
-            NSSound.beep()
+            if number > 0 { NSSound.beep() }
             return
         }
         selection = index
@@ -488,7 +525,7 @@ final class SwitcherModel: ObservableObject {
     private func placePins() {
         pinnedRows = []
         foundPins = []
-        guard !pins.isEmpty, !items.isEmpty else { return }
+        guard !pins.isEmpty, isListed else { return }
 
         var pins = pins
         let running = Dictionary(grouping: Set(items.map(\.pid)).union(tabs.keys)) { path(of: $0) ?? "" }
@@ -584,6 +621,8 @@ final class SwitcherModel: ObservableObject {
             NSSound.beep()
             return
         }
+        selectionMovedByUser = true
+        pendingPick = nil
         let result = results[selection]
         if case .page(let url, _, _) = result.target, pages.contains(where: { $0.url == url }) {
             onRemovePage(url)
@@ -594,7 +633,9 @@ final class SwitcherModel: ObservableObject {
         let pin = pinnedRows.firstIndex { $0.id == result.id }.map { pins[$0].id }
         closing.updateValue(pin, forKey: result.id)
         switch result.target {
-        case .window(let item) where item.element != nil:
+        // Until its tabs are read, a browser window's row stands for the tab it shows, and closing it would take them all.
+        // shortcut: after 2 seconds of reading it's closed all the same, ask `BrowserTabs` if that turns out to happen.
+        case .window(let item) where item.element != nil && !unreadBrowsers.contains(item.pid):
             onCloseWindow(item)
         case .tab(let tab):
             onCloseTab(tab)
@@ -610,6 +651,8 @@ final class SwitcherModel: ObservableObject {
             NSSound.beep()
             return
         }
+        selectionMovedByUser = true
+        pendingPick = nil
         onQuit(pid)
     }
 
@@ -628,6 +671,7 @@ final class SwitcherModel: ObservableObject {
 
     func windowClosed(_ item: WindowItem) {
         closing[item.id] = nil
+        if item.windowID != 0 { closed.insert(item.windowID) }
         removingRows(where: { $0.id == item.id }) {
             items.removeAll { $0.id == item.id }
         }
@@ -637,8 +681,11 @@ final class SwitcherModel: ObservableObject {
     /// or change that window's title. Or after trying to: the page can ask first, and the tab stay open.
     func tabClosed(_ tab: BrowserTab, leaving browserTabs: [BrowserTab], windows: [WindowItem]) {
         closing[tab.id] = nil
-        removingRows(where: { $0.id == tab.id }) {
-            tabs[tab.pid] = browserTabs
+        // Without a tab ID, one that looks the same can have its row's ID now.
+        func alike(_ tabs: [BrowserTab]?) -> Int { (tabs ?? []).filter { $0.isInSameWindow(as: tab) && $0.url == tab.url && $0.title == tab.title }.count }
+        let stays = browserTabs.contains { $0.id == tab.id } && (tab.tabID != nil || alike(browserTabs) >= alike(tabs[tab.pid]))
+        removingRows(where: { $0.id == tab.id && !stays }) {
+            tabs[tab.pid] = quit.contains(tab.pid) ? nil : browserTabs
             items = windows
         }
     }
@@ -653,8 +700,8 @@ final class SwitcherModel: ObservableObject {
         }
     }
 
-    /// Makes a change that takes rows out without moving the selection: it stays on its row, or if that one went, in
-    /// the same place, on the row that took its place.
+    /// Makes a change that takes rows out without moving the selection: it stays on its row, or if that one went, goes to
+    /// the next one.
     private func removingRows(where isRemoved: (Result) -> Bool, by change: () -> Void) {
         let before = results
         let selected = selection
@@ -663,12 +710,19 @@ final class SwitcherModel: ObservableObject {
         let row = before[selected]
         // The row that takes a closed one's place can look just like it, as with two new tabs.
         if isRemoved(row) { announced = nil }
-        if !isRemoved(row), let index = results.firstIndex(where: { $0.id == row.id && $0.title == row.title }) {
+        if !isRemoved(row), let index = self.row(of: row) {
             selection = index
         } else if row.isPinned, query.isEmpty, !isRemoved(row) {
             selection = selected
         } else {
-            selection = max(0, min(selected - before[..<selected].filter(isRemoved).count, results.count - 1))
+            let place = selected - before[..<selected].filter(isRemoved).count
+            // Usually that's the one in the same place. But the sections can change, as when the page of a closed tab is listed
+            // now. One of the same kind that wasn't listed before has moved up because there's room.
+            func isPage(_ row: Result) -> Bool { if case .page = row.target { true } else { false } }
+            let hasMovedUp = results.indices.contains(place) && isPage(results[place]) == isPage(row)
+                && !before.contains { $0.id == results[place].id }
+            let next = hasMovedUp ? nil : before[selected...].filter { !isRemoved($0) }.compactMap(self.row(of:)).first
+            selection = next ?? max(0, min(place, results.count - 1))
         }
     }
 
@@ -752,7 +806,7 @@ final class SwitcherModel: ObservableObject {
         case #selector(NSResponder.insertBacktab(_:)):
             move(-1)
         case #selector(NSResponder.insertNewline(_:)):
-            confirm()
+            pick(0)
         case #selector(NSResponder.cancelOperation(_:)):
             // Like Spotlight: first Esc clears the query, second one closes.
             if query.isEmpty { onCancel() } else { query = "" }
@@ -763,7 +817,7 @@ final class SwitcherModel: ObservableObject {
     }
 
     private func refilter() {
-        let terms = query.split(whereSeparator: \.isWhitespace).map { Array($0) }
+        let terms = Fuzzy.terms(query)
         let pinnedIDs = Set(pinnedRows.map(\.id))
 
         if terms.isEmpty {
@@ -826,10 +880,16 @@ final class SwitcherModel: ObservableObject {
                 result.isPinned = pinnedIDs.contains(result.id)
                 found.append((match.score, [index], result, false))
             }
+            // A whole address, as pasted, has more in it than tabs are searched by.
+            let typed = Web.address(query.trimmingCharacters(in: .whitespaces))?.absoluteString
+            func isTyped(_ tab: BrowserTab) -> Bool {
+                guard let typed, let url = Web.url(tab.url)?.absoluteString else { return false }
+                return url == typed || url == typed + "/" && !typed.contains { "?#".contains($0) }
+            }
             for (pid, browserTabs) in tabs {
                 let place = items.firstIndex { $0.pid == pid } ?? items.count
                 for tab in browserTabs {
-                    guard let match = Self.match(terms, in: tab) else { continue }
+                    guard let match = Self.match(terms, in: tab) ?? (isTyped(tab) ? (0, [], []) : nil) else { continue }
                     var result = row(for: tab)
                     result.titleHits = match.titleHits
                     result.subtitleHits = match.subtitleHits
@@ -874,24 +934,69 @@ final class SwitcherModel: ObservableObject {
             }
 
             // Only once every window and tab is there, so typing quickly and pressing Return doesn't open a page again.
-            var web: (sites: [Result], others: [Result]) = ([], [])
-            if !items.isEmpty, unreadBrowsers.isEmpty {
-                let open = Set(tabs.values.joined().map(\.url))
-                web = Web.rows(for: query, in: pages.filter { !open.contains($0.url.absoluteString) }, limit: Self.maxPages)
+            var web: (sites: [Result], exact: [Result], others: [Result]) = ([], [], [])
+            if isListed, unreadBrowsers.isEmpty {
+                // A page that would look just like a tab is open too, maybe at another place in it.
+                let open = Set(tabs.values.joined().flatMap { [$0.url, "\($0.address)\n\($0.title)"] })
+                web = Web.rows(for: query, in: pages.filter { !open.contains($0.url.absoluteString) && !open.contains("\($0.address)\n\($0.title)") },
+                               visited: pages, limit: Self.maxPages)
+            }
+            func startsWords(of text: Fuzzy.Text) -> Bool {
+                terms.allSatisfy { Fuzzy.substringMatch($0, in: text, allowedStart: text.startsWord) != nil }
+            }
+            // An app or a page that has what was typed comes before what was only found by a typo or by scattered letters:
+            // "calc" is Calculator, not Calendar, and "mpi" isn't Spotify Premium.
+            let isApp = matchedApps.contains { startsWords(of: Fuzzy.Text($0.app.searchText)) }, isExact = isApp || !(web.sites + web.exact).isEmpty
+            func hasTypo(_ score: Int) -> Bool { score < Fuzzy.typoScoreBase / 2 }
+            let typos = isExact || matchedApps.first.map { hasTypo($0.score) } == false
+                ? Set(found.filter { hasTypo($0.score) }.map(\.result.id) + matchedApps.filter { hasTypo($0.score) }.map(\.app.path)) : []
+            /// Whether `term` is only there as letters picked from `text`. One or two are found in about anything, so those don't
+            /// count. Nor do the starts of words in a row, as in "vsc", but four or more are likelier the app they start.
+            func isScattered(_ term: [Character], in text: Fuzzy.Text, tab: BrowserTab?) -> Bool {
+                let text = tab?.nameText ?? text // without the domain: "com" isn't every ".com"
+                func isInAddress(_ tab: BrowserTab) -> Bool {
+                    let isAllowed = { (start: Int) in tab.topLevelDomain?.contains(start) != true }
+                    return Fuzzy.substringMatch(term, in: tab.addressText, allowedStart: isAllowed) != nil
+                        || Fuzzy.partsMatch(term, in: tab.addressText) { isAllowed($0) && tab.addressText.startsWord($0) } != nil
+                }
+                guard term.count > 2, Fuzzy.substringMatch(term, in: text) == nil, tab.map(isInAddress) != true else { return false }
+                guard !isApp || term.count < 4, let hits = Fuzzy.match(term, in: text)?.positions else { return true }
+                let isWordLeftOut = (hits[0] ... hits.last!).contains {
+                    !hits.contains($0) && text.normalized[$0 - 1] == " " && (text.normalized[$0].isLetter || text.normalized[$0].isNumber)
+                }
+                return isWordLeftOut || !hits.allSatisfy { hits.contains($0 - 1) || text.startsWord($0) }
             }
             // What has every term at the start of a word comes before the sites that start with one, and what only has the
             // letters somewhere comes after them.
-            func isClear(_ row: Result, _ text: String) -> Bool {
-                let text = Fuzzy.Text(Array(text))
-                return web.sites.isEmpty || terms.allSatisfy { Fuzzy.substringMatch($0, in: text) { text.bonus[$0] > 0 } != nil }
+            let matches = listed + appResults
+            var clear: Set<String> = [], loose = typos
+            for row in matches where !typos.contains(row.id) {
+                guard isExact else { clear.insert(row.id); continue }
+                var text = Fuzzy.Text(Array("\(row.title) \(row.subtitle)"))
+                var openTab: BrowserTab? // its address can start with what was typed, as a site's does
+                switch row.target {
+                case .app(let app): text = Fuzzy.Text(app.searchText)
+                case .tab(let tab) where isTyped(tab): clear.insert(row.id); continue
+                case .tab(let tab): openTab = tab
+                default: break
+                }
+                if terms.contains(where: { isScattered($0, in: text, tab: openTab) }) {
+                    loose.insert(row.id)
+                } else if web.sites.isEmpty || terms.allSatisfy({ term in
+                    Fuzzy.substringMatch(term, in: text, allowedStart: text.startsWord) != nil
+                        || openTab.flatMap { Fuzzy.substringMatch(term, in: $0.addressText) { $0 == 0 } } != nil
+                }) {
+                    clear.insert(row.id)
+                }
             }
-            let clear = Set((listed.filter { isClear($0, "\($0.title) \($0.subtitle)") } + appResults.filter { isClear($0, $0.title) }).map(\.id))
-            let unclear = (listed + appResults).filter { !clear.contains($0.id) }
+            let unclear = (matches.filter { !typos.contains($0.id) } + matches.filter { typos.contains($0.id) }).filter { !clear.contains($0.id) }
+            // What has it inside a word stays right below the sites.
+            let close = unclear.filter { !loose.contains($0.id) }
             var rows = listed.filter { clear.contains($0.id) }
             sectionTitles = [:]
             for (title, section) in [("Applications", appResults.filter { clear.contains($0.id) }),
-                                     ("Web", web.sites + (unclear.isEmpty ? web.others : [])),
-                                     ("Other Matches", unclear.isEmpty ? [] : unclear + web.others)] where !section.isEmpty {
+                                     ("Web", web.sites + (close.isEmpty ? web.exact : []) + (unclear.isEmpty ? web.others : [])),
+                                     ("Other Matches", unclear.isEmpty ? [] : close + (close.isEmpty ? [] : web.exact) + unclear.filter { loose.contains($0.id) } + web.others)] where !section.isEmpty {
                 sectionTitles[rows.count] = title
                 rows += section
             }
@@ -1171,7 +1276,7 @@ final class SwitcherPanel: NSPanel {
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .flagsChanged {
-            model.commandKey(isDown: event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command)
+            model.commandKey(isDown: event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock) == .command)
         }
         super.sendEvent(event)
     }
@@ -1184,8 +1289,9 @@ final class SwitcherPanel: NSPanel {
     // up as in Vim, ⌘1 to ⌘9 to go to a row, and ⌘P, ⌘W, ⌘M, ⌘H and ⌘Q for the selected one. Taking ⌘Q here also means it
     // can never quit Lightswitch itself.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags == .command, let key = event.charactersIgnoringModifiers {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+        // With ⌘, which has Russian, Greek or Arabic keyboards type Latin letters.
+        if flags == .command, let key = event.characters?.lowercased() {
             if let index = Self.numberKeys.firstIndex(of: Int(event.keyCode)) {
                 if !event.isARepeat { model.pick(index + 1) }
                 return true
