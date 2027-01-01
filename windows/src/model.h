@@ -191,6 +191,8 @@ private:
     std::vector<Row> results_;
     int firstAppIndex_ = -1, selection_ = 0, listID_ = 0;
     std::vector<Window> items_;
+    /// Whether they're in. There can be none.
+    bool hasItems_ = false;
     std::vector<AppPtr> apps_;
     /// The tabs of each browser that could be read. They're listed in place of that browser's windows.
     std::map<std::wstring, Tabs> tabs_;
@@ -199,10 +201,19 @@ private:
     /// The pins whose rows are the window or tab that was pinned, rather than what stands in for it.
     std::set<int> foundPins_;
     std::set<std::wstring> unreadBrowsers_;
-    /// Rows whose window or tab is being closed, each with its pin's ID if it's pinned, or 0.
-    std::map<std::wstring, int> closing_;
+    struct Closing {
+        /// The row's pin's ID if it's pinned, or 0.
+        int pin = 0;
+        /// It took too long, so it can be tried again. The window can still go.
+        bool isOver = false;
+    };
+    /// Rows whose window or tab was told to close.
+    std::map<std::wstring, Closing> closing_;
     /// The number pressed before its row was there, or 0.
     int pendingPick_ = 0;
+    /// How far to move, and whether to confirm, once the list is there.
+    int pendingMoves_ = 0;
+    bool pendingConfirm_ = false;
     /// Whether the user has typed or moved the selection since the panel opened. Until then it follows where they were
     /// before, which can be a tab that's only listed once its browser's tabs arrive.
     bool selectionMovedByUser_ = false;

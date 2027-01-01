@@ -291,6 +291,6 @@ void recordShortcut() {
     SetFocus(recorder);
 }
 
-bool isRecording() { return recorder; }
+bool isRecording() { return recorder && GetForegroundWindow() == recorder; }
 void keepShortcut() { if (recorder) DestroyWindow(recorder); }
 }

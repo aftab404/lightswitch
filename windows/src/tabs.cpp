@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <map>
 #include <mutex>
+#include <shlwapi.h>
 #include <uiautomation.h>
 
 namespace tabs {
@@ -277,6 +278,9 @@ void select(const Tab& tab, std::function<void(bool)> done) {
 static bool pressClose(const Element& tab) {
     if (!tab) return false;
     for (const Element& button : findType(tab.p, UIA_ButtonControlTypeId, client().isButton)) {
+        // Not the mute button of a tab that plays sound, which comes first. Names are translated, classes aren't: TabCloseButton
+        // in Chromium, tab-close-button in Firefox.
+        if (!StrStrIW(Property(button.p, UIA_ClassNamePropertyId).text().c_str(), L"close")) continue;
         // Hidden buttons are still in the raw tree, and pressing one says it worked.
         BOOL isOffscreen = TRUE;
         RECT frame = {};

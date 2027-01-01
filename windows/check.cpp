@@ -82,6 +82,9 @@ static void checkSearch() {
     open({window(4, L"Chrome", L"Page 0")}, tabs(4, many));
     model.setQuery(L"page");
     check("at most ten tabs that aren't their window's current one", model.results().size() == 11);
+    open({window(1, L"Notepad", L"Co gi moi")});
+    check("an accent typed as a character of its own", first(L"co\u0301") == L"Co gi moi");
+    check("an invisible space that was pasted along", first(L"\u200Bmoi") == L"Co gi moi");
 #ifdef _WIN32
     open({window(1, L"Notepad", L"Übersicht Café")});
     check("accents", first(L"uber cafe") == L"Übersicht Café");
@@ -172,6 +175,101 @@ static void checkPins() {
     model.togglePin();
     check("unpinning", saved.empty());
 
+    // Before the list is there
+    went.clear();
+    model.prepareForShow(), model.move(1), model.confirm(), model.setItems(base);
+    check("moving and Enter wait for the list", went == std::vector<std::wstring>{L"window zsh"});
+    went.clear();
+    model.prepareForShow(), model.move(1), model.setQuery(L"cursor"), model.setItems(base);
+    check("moving before typing doesn't leave the best match", model.selection() == 0);
+    auto early = [&](auto press) {
+        went.clear();
+        model.prepareForShow(), press(), model.setItems(base), model.setUnreadBrowsers({});
+        return went;
+    };
+    using Went = std::vector<std::wstring>;
+    check("a number pressed after moving still counts", early([&] { model.move(1), model.pick(3); }) == Went{L"window Ideas"});
+    check("of a number and Enter only the first goes", early([&] { model.pick(3), model.confirm(); }) == Went{L"window Ideas"}
+          && early([&] { model.confirm(), model.pick(3); }) == Went{L"window Home"});
+    check("nor does a number after moving and Enter", early([&] { model.move(1), model.confirm(), model.pick(3); }) == Went{L"window zsh"});
+    check("moving after them changes nothing", early([&] { model.confirm(), model.move(1); }) == Went{L"window Home"}
+          && early([&] { model.pick(3), model.move(1); }) == Went{L"window Ideas"});
+    early([] {});
+    const int start = model.selection();
+    early([&] { model.move(1), model.pick(9); });
+    const int moved = model.selection();
+    model.setItems(base);
+    check("a number without a row leaves the selection where it was moved, once", went.empty() && moved == start + 1 && model.selection() == moved);
+
+    // No window open
+    model.setApps({app(L"Word")});
+    open(base);
+    select(L"zsh"), model.togglePin();
+    open({});
+    check("with no window open, pins keep their rows and numbers", starts({L"Terminal"}) && pick(1) == L"open Terminal");
+    model.setQuery(L"word"), model.togglePin();
+    check("and an app can be pinned", saved.size() == 2);
+    open({window(3, L"Cursor", L"webshop")});
+    model.windowClosed(3);
+    check("and after the last window closes", starts({L"Terminal", L"Word"}));
+    model.setPins({}), model.setApps({});
+
+    // Closes that take long, and tabs that aren't there yet
+    open(base);
+    select(L"webshop"), model.togglePin();
+    closing.clear();
+    model.closeSelected(), model.closeEnded(model.results()[0].id), model.closeSelected(), model.closeSelected();
+    check("a close that came to nothing can be tried again, once", closing.size() == 2);
+    model.closeEnded(model.results()[0].id);
+    model.windowClosed(3);
+    check("a window that took long to close is unpinned too", saved.empty() && selected() == L"Home");
+    model.prepareForShow(), model.setUnreadBrowsers({L"Chrome"}), model.setItems(base);
+    closing.clear(), select(L"Home"), model.closeSelected();
+    check("a browser's window isn't closed before its tabs are in", closing.empty());
+    model.setUnreadBrowsers({}), model.closeSelected();
+    check("but is if they couldn't be read", closing.size() == 1);
+    std::vector<Window> only{window(9, L"Chrome", L"Home")};
+    only[0].isCurrent = true, only[0].visitedTabs = {{L"Home", L""}, {L"Jira", L""}};
+    model.prepareForShow(), model.setUnreadBrowsers({L"Chrome"}), model.setItems(only);
+    model.closeSelected(), model.setTabs(L"Chrome", tabs(9, pages));
+    check("and the selection stays on the tab it showed", selected() == L"Home");
+    Tabs apart = tabs(9, {L"Jira"});
+    apart.push_back(tabs(8, {L"Bank"})[0]);
+    open({window(9, L"Chrome", L"Jira"), window(2, L"Notes", L"Ideas"), window(8, L"Chrome", L"Bank")}, apart);
+    select(L"Jira"), model.togglePin();
+    model.onCloseTab = [](const Tab&) {};
+    model.closeSelected(), model.windowClosed(9), model.tabClosed(*apart[0], true, tabs(8, {L"Bank"}));
+    check("a pinned tab that takes its window along leaves the selection in its place", saved.empty() && selected() == L"Ideas");
+
+    // Programs with each version in a folder of its own
+    auto versioned = [](const std::wstring& key, const std::wstring& name, const std::wstring& title) {
+        Window window = ::window(2, key, title);
+        window.appName = name;
+        return window;
+    };
+    Pin chatter;
+    chatter.kind = Pin::Kind::Window, chatter.app = L"c:\\chatter\\app-1.0.9100\\chatter.exe", chatter.appName = L"Chatter", chatter.title = L"General";
+    model.setPins({chatter});
+    open({window(1, L"Terminal", L"zsh"), versioned(L"c:\\chatter\\app-1.0.9101\\chatter.exe", L"Chatter", L"General")});
+    check("a pin finds its app's next version", starts({L"General", L"zsh"}) && model.pins()[0].app == L"c:\\chatter\\app-1.0.9101\\chatter.exe");
+    Pin beside = chatter;
+    beside.app = L"c:\\chatter\\app-1.0.9101\\chatter.exe", beside.title = L"Other";
+    model.setPins({chatter, beside});
+    open({window(1, L"Terminal", L"zsh"), versioned(beside.app, L"Chatter", L"Other")});
+    check("but not one installed beside it, with a pin of its own", model.pins()[0].app == chatter.app && model.pins()[1].app == beside.app);
+    model.setPins({chatter, chatter});
+    open({window(1, L"Terminal", L"zsh"), versioned(beside.app, L"Chatter", L"General")});
+    check("all pins on a version move to the next", model.pins()[0].app == beside.app && model.pins()[1].app == beside.app);
+    chatter.app = L"c:\\a\\electron.exe", chatter.appName = L"Electron";
+    model.setPins({chatter});
+    open({window(1, L"Terminal", L"zsh"), versioned(L"c:\\b\\electron.exe", L"Electron", L"Other")});
+    check("not another program of the same name", model.pins()[0].app == L"c:\\a\\electron.exe");
+    chatter.app = L"process 10", chatter.appName = L"App";
+    model.setPins({chatter});
+    open({window(1, L"Terminal", L"zsh"), versioned(L"process 20", L"App", L"Other")});
+    check("nor another process that wouldn't say what it is", model.pins()[0].app == L"process 10");
+    model.setPins({});
+
     // Whatever happens, rows are unique, each pin has one, and pins come first.
     std::mt19937 random(1);
     auto chance = [&](int n) { return int(random() % unsigned(n)); };
@@ -202,7 +300,7 @@ static void checkPins() {
             for (const Row& row : model.results()) ids.insert(row.id), pinned += row.isPinned;
             ok = ids.size() == model.results().size() && model.pins().size() <= Pin::limit
                 && (model.results().empty() || model.selection() < int(model.results().size()));
-            if (model.query().empty() && !model.items().empty())
+            if (model.query().empty())
                 for (size_t i = 0; i < model.results().size(); i++) ok = ok && model.results()[i].isPinned == (i < model.pins().size());
         }
     }
@@ -259,6 +357,9 @@ static void checkTitles() {
         && titleWithoutApp(L"Docs - Personal - Microsoft\u200B Edge", L"Microsoft Edge") == L"Docs - Personal");
     check("other endings stay", titleWithoutApp(L"webshop - api", L"Cursor") == L"webshop - api" && titleWithoutApp(L"Notepad", L"Notepad") == L"Notepad"
         && titleWithoutApp(L"a - ", L"Cursor") == L"a - ");
+    check("characters that join letters or emoji stay", titleWithoutApp(L"\u0645\u06CC\u200C\u062E - Notepad", L"Notepad") == L"\u0645\u06CC\u200C\u062E"
+        && titleWithoutApp(L"\u2764\u200D\u2605 - Notepad", L"Notepad") == L"\u2764\u200D\u2605");
+    check("line breaks and tabs in titles are spaces", titleWithoutApp(L"first\nsecond\tx - Notepad", L"Notepad") == L"first second x");
     check("a tab's state goes from its name", titleWithoutTabState(L"Inbox - mail - Pinned - Audio playing - Memory usage - 175MB") == L"Inbox - mail"
         && titleWithoutTabState(L"Docs - Part of group Work - Inactive tab - 90.5MB freed up") == L"Docs" && titleWithoutTabState(L"Files - 3 GB") == L"Files - 3 GB");
     check("versions", isNewer(parseVersion("v1.10"), parseVersion("1.9.4")) && !isNewer(parseVersion("1.3"), parseVersion("1.3.0")) && parseVersion("beta").empty());

@@ -15,7 +15,8 @@ std::function<void()> onHide = [] {};
 // The Mac's measures, in units of 1/96 inch.
 namespace layout {
 constexpr float width = 680, searchHeight = 56, rowHeight = 46, sectionTitleHeight = 28, listPadding = 8, cornerRadius = 26;
-constexpr int maxVisibleRows = 8;
+/// Fewer where they wouldn't fit, like a small screen with everything at 200%.
+static int maxVisibleRows = 8;
 /// See-through space around the card for its shadow.
 constexpr float margin = 40;
 /// Where the text of the search field starts and ends, in the card.
@@ -106,7 +107,7 @@ static float rowTop(int index) {
 }
 static float listHeight() { return rowTop(int(model->results().size())) + layout::listPadding; }
 
-/// What fits of the list: eight rows, and the Applications title unless it starts below them.
+/// What's in view of the list: as many rows as fit, and the Applications title unless it starts below them.
 static float visibleListHeight() {
     const int rows = std::min(int(model->results().size()), layout::maxVisibleRows);
     if (rows == 0) return 0;
@@ -181,7 +182,7 @@ static float widthOf(IDWriteTextLayout* text) {
 static void decorate(IDWriteTextLayout* layout, const std::wstring& text, const std::set<int>& hits, IDWriteTextFormat* font) {
     int character = 0;
     for (size_t i = 0; i < text.size(); character++) {
-        const UINT32 length = IS_HIGH_SURROGATE(text[i]) && i + 1 < text.size() ? 2 : 1;
+        const UINT32 length = i + 1 < text.size() && IS_SURROGATE_PAIR(text[i], text[i + 1]) ? 2 : 1;
         if (hits.count(character)) layout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, {UINT32(i), length});
         i += length;
     }
@@ -596,9 +597,9 @@ static bool handleKey(UINT key, UINT held, bool isRepeat) {
     case 'P': case 'W': case 'M': case 'H': case 'Q': break;
     default: return false;
     }
-    // Someone who starts typing "word" before letting go of Alt+Space mustn't close a window.
+    // Someone who starts typing "word" before letting go of the shortcut mustn't close a window.
     // Going by when the key was pressed, which can be a while before it gets here.
-    if (held == MOD_ALT && LONG(DWORD(GetMessageTime()) - shownAt) < 400) return false;
+    if (held & lightswitch::shortcut().modifiers && LONG(DWORD(GetMessageTime()) - shownAt) < 400) return false;
     // Holding the keys down doesn't go on to close or pin whatever's selected next.
     if (isRepeat) return true;
     if (key == 'P') model->togglePin();
@@ -614,10 +615,11 @@ static LRESULT CALLBACK fieldProcedure(HWND hwnd, UINT message, WPARAM wParam, L
     if ((!isShown || isFaded) && message >= WM_KEYFIRST && message <= WM_KEYLAST) return 0;
     switch (message) {
     case WM_KEYDOWN:
-    case WM_SYSKEYDOWN:
+    case WM_SYSKEYDOWN: {
         if (wParam == VK_CONTROL || wParam == VK_MENU || wParam == VK_SHIFT) modifierChanged();
-        // The message says whether Alt is down.
-        if (handleKey(UINT(wParam), (Shortcut::heldModifiers() & ~MOD_ALT) | (lParam & (1 << 29) ? MOD_ALT : 0), lParam & (1 << 30))) {
+        const UINT held = Shortcut::heldModifiers();
+        // The message says whether Alt is down. With Ctrl it may not, and that's AltGr, which mustn't count as Ctrl.
+        if (handleKey(UINT(wParam), (held & MOD_CONTROL ? held : held & ~MOD_ALT) | (lParam & (1 << 29) ? MOD_ALT : 0), lParam & (1 << 30))) {
             // The character it makes is on its way already.
             MSG character;
             PeekMessageW(&character, hwnd, WM_CHAR, WM_DEADCHAR, PM_REMOVE);
@@ -625,6 +627,7 @@ static LRESULT CALLBACK fieldProcedure(HWND hwnd, UINT message, WPARAM wParam, L
             return 0;
         }
         break;
+    }
     case WM_KEYUP:
     case WM_SYSKEYUP:
         modifierChanged();
@@ -640,7 +643,8 @@ static LRESULT CALLBACK fieldProcedure(HWND hwnd, UINT message, WPARAM wParam, L
         break;
     }
     const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
-    if (message == WM_KEYDOWN || message == WM_CHAR || message == EM_SETSEL || message == WM_UNDO || message == WM_PASTE) {
+    if (message == WM_KEYDOWN || message == WM_CHAR || message == EM_SETSEL || message == WM_UNDO || message == WM_PASTE
+        || message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || (message == WM_MOUSEMOVE && wParam & MK_LBUTTON)) {
         // Show the caret at once where it moved.
         caretIsOn = true;
         if (isShown && GetCaretBlinkTime() != INFINITE) SetTimer(window, caretTimer, GetCaretBlinkTime(), nullptr);
@@ -830,6 +834,8 @@ void show() {
     scale = float(dpi) / 96;
     const int width = screen.rcWork.right - screen.rcWork.left, height = screen.rcWork.bottom - screen.rcWork.top;
     cardOrigin = {screen.rcWork.left + (width - int(std::lround(layout::width * scale))) / 2, screen.rcWork.top + int(float(height) * 0.22f)};
+    const float room = float(height) * 0.78f / scale - layout::searchHeight - 1 - layout::listPadding * 2 - layout::sectionTitleHeight;
+    layout::maxVisibleRows = std::clamp(int(room / layout::rowHeight), 1, 8);
     readColors();
 
     // Where input methods put their suggestions, and the size of text they expect.

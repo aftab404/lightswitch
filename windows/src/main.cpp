@@ -229,7 +229,7 @@ bool hasShortcut() { return ::hasShortcut; }
 std::wstring useShortcut(const Shortcut& wanted) {
     const Shortcut old = ::shortcut;
     ::shortcut = wanted;
-    if (!registerShortcut() && wanted != old) {
+    if (!registerShortcut()) {
         ::shortcut = old;
         if (!registerShortcut()) waitForShortcut();
         return L"Another app or Windows uses " + wanted.name() + L". Pick another, or turn it off there first.";

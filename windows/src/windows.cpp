@@ -34,7 +34,9 @@ bool isListed(HWND hwnd) {
     if (!(style & WS_EX_APPWINDOW)) {
         if (style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return false;
         const HWND owner = GetWindow(hwnd, GW_OWNER);
-        if (owner && IsWindowVisible(owner)) return false; // a dialog, which comes forward with its window
+        RECT place = {};
+        // A dialog, which comes forward with its window. Not if that has no size: older Delphi programs have one that owns them.
+        if (owner && IsWindowVisible(owner) && GetWindowRect(owner, &place) && !IsRectEmpty(&place)) return false;
     }
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);

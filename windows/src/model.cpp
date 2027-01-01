@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <climits>
 #include <cwctype>
+#include <utility>
 
 using fuzzy::Match;
 using fuzzy::Text;
@@ -147,10 +148,14 @@ void VisitHistory::arrange(std::vector<Window>& windows, uintptr_t current) cons
 static std::vector<std::u32string> termsOf(const std::wstring& query) {
     std::vector<std::u32string> terms(1);
     for (char32_t c : chars::decode(query)) {
-        if (!chars::isSpace(c)) terms.back() += c;
+        if (c >= 0x300 && c < 0x370) continue; // an accent typed after its letter, as Windows' Vietnamese keyboard does
+        if (!chars::isSpace(c) && c != 0x200B) terms.back() += c; // an invisible space comes with some pasted text
         else if (!terms.back().empty()) terms.emplace_back();
     }
     if (terms.back().empty()) terms.pop_back();
+    // Each once: pasted text can repeat one a thousand times.
+    std::sort(terms.begin(), terms.end());
+    terms.erase(std::unique(terms.begin(), terms.end()), terms.end());
     return terms;
 }
 
@@ -279,10 +284,12 @@ const Window* Model::window(uintptr_t hwnd) const {
 void Model::prepareForShow() {
     query_.clear();
     items_.clear();
+    hasItems_ = false;
     tabs_.clear();
     unreadBrowsers_.clear();
     closing_.clear();
-    pendingPick_ = 0;
+    pendingPick_ = pendingMoves_ = 0;
+    pendingConfirm_ = false;
     selectionMovedByUser_ = false;
     placePins();
     refilter();
@@ -294,7 +301,8 @@ void Model::setQuery(const std::wstring& query) {
     if (query == query_) return;
     query_ = query;
     selectionMovedByUser_ = true;
-    pendingPick_ = 0;
+    pendingPick_ = pendingMoves_ = 0;
+    pendingConfirm_ = false;
     refilter();
     listID_++;
     onChange();
@@ -303,10 +311,17 @@ void Model::setQuery(const std::wstring& query) {
 void Model::setItems(std::vector<Window> items) {
     keepingSelection([&] {
         items_ = std::move(items);
+        hasItems_ = true;
         placePins();
         refilter();
     });
     onChange();
+    if (pendingMoves_) {
+        const int pick = pendingPick_; // pressed after them
+        move(std::exchange(pendingMoves_, 0));
+        pendingPick_ = pick;
+    }
+    if (std::exchange(pendingConfirm_, false)) return confirm();
     pickIfReady();
 }
 
@@ -522,6 +537,10 @@ void Model::refilter() {
 // MARK: Moving and choosing
 
 void Model::move(int delta) {
+    if (!hasItems_) {
+        if (!pendingPick_ && !pendingConfirm_) pendingMoves_ += delta; // after those the panel is gone
+        return;
+    }
     const int count = int(results_.size());
     if (count == 0) return;
     selectionMovedByUser_ = true;
@@ -538,6 +557,10 @@ void Model::select(int index) {
 }
 
 void Model::confirm() {
+    if (!hasItems_) {
+        pendingConfirm_ = !pendingPick_;
+        return;
+    }
     if (!selected()) return;
     const Row row = *selected(); // closing the panel changes the list
     switch (row.kind) {
@@ -553,12 +576,13 @@ void Model::cancel() {
 }
 
 void Model::pick(int number) {
+    if (pendingConfirm_) return; // pressed after Enter, once the panel would be gone
     pendingPick_ = number;
     pickIfReady();
 }
 
 void Model::pickIfReady() {
-    if (pendingPick_ == 0 || items_.empty()) return;
+    if (pendingPick_ == 0 || !hasItems_) return;
     const int index = pendingPick_ - 1;
     // Until its browser's tabs are read, a pinned tab's row is one of the browser's windows.
     if (query_.empty() && index < int(pins_.size()) && pins_[index].kind == Pin::Kind::Tab && !foundPins_.count(pins_[index].id)
@@ -612,7 +636,7 @@ std::optional<Pin> Model::pinFor(const Row& row) const {
 
 /// Pins the selected row to the top of the list, below the ones pinned before, or unpins it.
 void Model::togglePin() {
-    if (!selected() || items_.empty()) return onBeep();
+    if (!selected() || !hasItems_) return onBeep();
     const Row row = *selected();
     const int position = selection_;
     std::vector<Pin> pins = pins_;
@@ -638,14 +662,31 @@ void Model::togglePin() {
     onChange();
 }
 
+static std::wstring withoutVersion(std::wstring path) {
+    std::erase_if(path, [](wchar_t c) { return c == L'.' || (c >= L'0' && c <= L'9'); });
+    return path;
+}
+
 /// Finds each pin's row: its window or tab, or else what comes closest, down to opening its app. Every pin has one, or the
 /// ones after it would change numbers. That goes for an app that isn't there too: it may just be updating.
 void Model::placePins() {
     pinnedRows_.clear();
     foundPins_.clear();
-    if (pins_.empty() || items_.empty()) return;
+    if (pins_.empty() || !hasItems_) return;
 
     std::vector<Pin> pins = pins_;
+    // Some apps, like Discord and Slack, install each version in a folder of its own.
+    // shortcut: until the new version has run once, the pin opens the old one, if that's still there.
+    for (Pin& pin : pins) {
+        if (pin.app.find(L'\\') == std::wstring::npos) continue;
+        auto isRunning = [&](const Window& item) { return item.app == pin.app; };
+        if (std::any_of(items_.begin(), items_.end(), isRunning)) continue;
+        for (const Window& item : items_) {
+            // One with a pin of its own is installed beside it.
+            if (std::any_of(pins_.begin(), pins_.end(), [&](const Pin& other) { return other.app == item.app; })) continue;
+            if (item.appName == pin.appName && withoutVersion(item.app) == withoutVersion(pin.app)) pin.app = item.app;
+        }
+    }
     std::vector<std::optional<Row>> rows(pins.size());
     std::set<std::wstring> taken;
     using Items = std::vector<const Window*>;
@@ -728,22 +769,28 @@ void Model::placePins() {
 void Model::closeSelected() {
     if (!selected() || selected()->kind == Row::Kind::App) return onBeep();
     const Row row = *selected();
-    if (closing_.count(row.id)) return; // pressing it again mustn't close another one
+    auto earlier = closing_.find(row.id);
+    if (earlier != closing_.end() && !earlier->second.isOver) return; // pressing it again mustn't close another one
+    selectionMovedByUser_ = true;
+    // The row is about to become one of the window's tabs, which is what it looks like already.
+    if (row.kind == Row::Kind::Window && unreadBrowsers_.count(row.window.app)) return onBeep();
     int pin = 0;
     for (size_t i = 0; i < pinnedRows_.size(); i++) if (pinnedRows_[i].id == row.id) pin = pins_[i].id;
-    closing_[row.id] = pin;
-    selectionMovedByUser_ = true;
+    closing_[row.id] = {pin};
     if (row.kind == Row::Kind::Window) onCloseWindow(row.window);
     else onCloseTab(*row.tab);
 }
 
-void Model::closeEnded(const std::wstring& rowID) { closing_.erase(rowID); }
+void Model::closeEnded(const std::wstring& rowID) {
+    auto found = closing_.find(rowID);
+    if (found != closing_.end()) found->second.isOver = true;
+}
 
 void Model::unpinClosed(const std::wstring& rowID) {
     auto found = closing_.find(rowID);
     if (found == closing_.end()) return;
     std::vector<Pin> pins = pins_;
-    std::erase_if(pins, [&](const Pin& pin) { return pin.id == found->second; });
+    std::erase_if(pins, [&](const Pin& pin) { return pin.id == found->second.pin; });
     closing_.erase(found);
     changePins(std::move(pins));
 }
@@ -772,8 +819,14 @@ void Model::windowClosed(uintptr_t hwnd) {
     const Window* item = window(hwnd);
     if (!item) return;
     const std::wstring app = item->app, rowID = item->rowID();
-    const bool isUnpinned = closing_.count(rowID) > 0;
+    bool isUnpinned = closing_.count(rowID) > 0;
     unpinClosed(rowID);
+    // Closing a window's last tab closes the window, which can be noticed first.
+    for (const Row& row : pinnedRows_) {
+        if (row.kind != Row::Kind::Tab || row.tab->hwnd != hwnd || !closing_.count(row.id)) continue;
+        unpinClosed(row.id);
+        isUnpinned = true;
+    }
     removingRows(
         // A pinned row stays, to open the app again, unless it was closed from here.
         [&](const Row& row) {
@@ -868,8 +921,9 @@ bool isApp(const std::wstring& name, const std::wstring& id, const std::wstring&
 }
 
 std::wstring titleWithoutApp(std::wstring title, const std::wstring& appName) {
-    // Edge puts a zero-width space in its own name.
-    std::erase_if(title, [](wchar_t c) { return c >= 0x200B && c <= 0x200F; });
+    // Edge puts a zero-width space in its own name. Not the joiners, which Persian words and combined emoji need.
+    std::erase_if(title, [](wchar_t c) { return c == 0x200B || c == 0x200E || c == 0x200F; });
+    for (wchar_t& c : title) if (c < L' ') c = L' '; // a line break, which would be drawn as one
     size_t separator = std::wstring::npos;
     for (const wchar_t* dash : {L" - ", L" \u2013 ", L" \u2014 "}) {
         const size_t found = title.rfind(dash);
