@@ -1,5 +1,5 @@
 // What a search offers on the web, from Sources/Web.swift and BrowserHistory.swift: an address that was typed, the pages
-// visited most, and a Google search. No Windows headers, so check.cpp can run it anywhere.
+// visited most, a Google search and a question to ChatGPT. No Windows headers, so check.cpp can run it anywhere.
 #pragma once
 #include "fuzzy.h"
 #include <cstdint>

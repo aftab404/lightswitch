@@ -277,9 +277,13 @@ Pages merged(const std::vector<Pages>& histories) {
 
 // MARK: Reading
 
-/// What was searched for before can be searched for again, and would crowd out the pages.
+/// What was searched for before can be searched for again, and would crowd out the pages. Opening a question to ChatGPT would ask
+/// it again.
 static bool isSearch(const std::wstring& url) {
-    return split(url).path == L"/search" && PageAddress(url).domain.starts_with(L"google.");
+    const std::wstring domain = PageAddress(url).domain;
+    const Parts parts = split(url);
+    return (parts.path == L"/search" && domain.starts_with(L"google."))
+        || (domain == L"chatgpt.com" && parts.rest.starts_with(L"?") && parts.rest.substr(0, parts.rest.find(L'#')).find(L"q=") != std::wstring::npos);
 }
 
 std::optional<Pages> readHistory(const Sqlite& sqlite, const std::string& file, const std::wstring& browser, double now) {

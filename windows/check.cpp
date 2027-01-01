@@ -75,19 +75,19 @@ static void checkSearch() {
     check("a typo in an app name run into a title", first(L"cfrwebshop") == L"webshop");
     check("a typo in one word ranks above looser guesses", first(L"cusror") == L"webshop" && titles()[1] == L"api-server");
     check("a match as typed ranks above one with a typo", first(L"cal") == L"Calendar" && first(L"calc") == L"Calculator");
-    check("no match", first(L"zzzz") == L"-" && titles() == std::vector<std::wstring>{L"Search Google for \u201Czzzz\u201D"});
+    check("no match", first(L"zzzz") == L"-" && titles() == std::vector<std::wstring>{L"Search Google for \u201Czzzz\u201D", L"Ask ChatGPT \u201Czzzz\u201D"});
     model.setQuery(L"web cur");
     check("both lines' hits", model.results()[0].titleHits == std::set{0, 1, 2} && model.results()[0].subtitleHits == std::set{0, 1, 2});
     first(L"term");
     check("a window without a title matches its app's name once", titles()[0] == L"Terminal" && first(L"terminalterm") == L"-");
     model.setQuery(L"ca");
-    check("apps come after windows and tabs", model.results()[model.results().size() - 2].kind == Row::Kind::App && model.sectionTitles().begin()->second == L"Applications");
+    check("apps come after windows and tabs", model.results()[model.results().size() - 3].kind == Row::Kind::App && model.sectionTitles().begin()->second == L"Applications");
 
     std::vector<std::wstring> many;
     for (int i = 0; i < 40; i++) many.push_back(L"Page " + std::to_wstring(i));
     open({window(4, L"Chrome", L"Page 0")}, tabs(4, many));
     model.setQuery(L"page");
-    check("at most ten tabs that aren't their window's current one", model.results().size() == 12); // and the search
+    check("at most ten tabs that aren't their window's current one", model.results().size() == 13); // and the two for the web
     open({window(1, L"Notepad", L"Co gi moi")});
     check("an accent typed as a character of its own", first(L"co\u0301") == L"Co gi moi");
     check("an invisible space that was pasted along", first(L"\u200Bmoi") == L"Co gi moi");
@@ -137,7 +137,7 @@ static void checkReading() {
     struct Visited { const char *url, *title; int visits, typed; double days; int hidden; };
     for (const Visited& it : std::initializer_list<Visited>{{"https://www.youtube.com/", "YouTube", 50, 10, 1, 0}, {"https://linear.app/acme/inbox", "Inbox", 300, 0, 1, 0},
             {"https://mail.google.com/mail/u/0/#inbox", "Inbox (3) - Gmail", 80, 0, 1, 0}, {"https://mail.google.com/mail/u/0/#inbox/a", "Inbox (3) - Gmail", 5, 0, 0.5, 0},
-            {"https://www.google.com/search?q=lofi", "lofi - Google Search", 9, 0, 1, 0}, {"https://example.com/just-now", "Just now", 1, 0, 1, 0}, {"https://example.com/once", "Once, long ago", 1, 0, 60, 0},
+            {"https://www.google.com/search?q=lofi", "lofi - Google Search", 9, 0, 1, 0}, {"https://chatgpt.com/?q=lofi%3F", "ChatGPT", 9, 9, 1, 0}, {"https://example.com/just-now", "Just now", 1, 0, 1, 0}, {"https://example.com/once", "Once, long ago", 1, 0, 60, 0},
             {"https://example.com/redirect", "Redirect", 90, 0, 1, 1}, {"chrome://settings/", "Settings", 90, 9, 1, 0}, {"https://example.com/%C3%BCbersicht", "\xC3\x9C" "bersicht", 10, 0, 5, 0}, {"https://example.com/untitled", "", 10, 0, 5, 0}}) {
         char text[500];
         snprintf(text, sizeof text, "INSERT INTO urls VALUES ('%s', '%s', %d, %d, %lld, %d)", it.url, it.title, it.visits, it.typed, (long long)((now - it.days * 86400 + 11'644'473'600) * 1e6), it.hidden);
@@ -146,7 +146,7 @@ static void checkReading() {
     sqlite3_close(database);
     const Pages pages = web::readHistory(sqlite, file, L"chrome", now).value_or(Pages());
     auto with = [&](const std::wstring& title) { for (const PagePtr& page : pages) if (page->title == title) return page; return page(L"", L"none"); };
-    check("read, without the search, the one visited once, the hidden one and the browser's own", pages.size() == 6);
+    check("read, without the searches, the one visited once, the hidden one and the browser's own", pages.size() == 6);
     check("the likeliest first", !pages.empty() && pages[0]->address == L"linear.app/acme/inbox" && pages[0]->browser == L"chrome");
     check("pages that look the same once, with the latest visit", with(L"Inbox (3) - Gmail")->twins.size() == 1 && with(L"Inbox (3) - Gmail")->lastVisit > now - 0.6 * 86400);
     check("other letters, and no title", with(L"\u00DCbersicht")->address == L"example.com/\u00FCbersicht" && with(L"example.com/untitled")->url == L"https://example.com/untitled");
@@ -179,7 +179,12 @@ static void checkPages() {
     static std::vector<std::wstring> opened, removed; // the later checks call these too
     model.onOpenPage = [&](const std::wstring& url, const std::wstring& browser) { opened.push_back(url + L" " + browser); };
     model.onRemovePage = [&](const std::wstring& url) { removed.push_back(url); };
-    const std::wstring search = L"Search Google for \u201C";
+    // The last rows of every search.
+    auto withWeb = [](List rows, const std::wstring& query) {
+        rows.push_back(L"Search Google for \u201C" + query + L"\u201D");
+        rows.push_back(L"Ask ChatGPT \u201C" + query + L"\u201D");
+        return rows;
+    };
     auto sections = [] { List list; for (const auto& [row, title] : model.sectionTitles()) list.push_back(std::to_wstring(row) + title); return list; };
 
     // Enter mustn't open or search for something that's open but not listed yet.
@@ -193,15 +198,20 @@ static void checkPages() {
     model.confirm();
     check("Enter waits for that", opened.empty());
     model.setUnreadBrowsers({});
-    check("and then opens the page", titles() == List{L"Linear", L"Inbox \u2013 Linear", L"Feed | LinkedIn", search + L"lin\u201D"} && opened == List{L"https://linear.app/ "} && sections() == List{L"0Web"});
+    check("and then opens the page", titles() == withWeb({L"Linear", L"Inbox \u2013 Linear", L"Feed | LinkedIn"}, L"lin") && opened == List{L"https://linear.app/ "} && sections() == List{L"0Web"});
     model.setQuery(L"web.dev");
     model.confirm();
     check("an address opens", titles()[0] == L"Open web.dev" && opened.back() == L"https://web.dev ");
     model.setQuery(L"youtube.com");
-    check("and is listed once", titles() == List{L"Open youtube.com", search + L"youtube.com\u201D"});
+    check("and is listed once", titles() == withWeb({L"Open youtube.com"}, L"youtube.com"));
     model.setQuery(L"c++ & \u00FC#1");
     model.confirm();
     check("anything else is searched for", opened.back() == L"https://www.google.com/search?q=c%2B%2B%20%26%20%C3%BC%231 " && model.results()[0].spokenLabel() == L"Search Google");
+    model.move(-1);
+    model.confirm();
+    check("up and Enter ask ChatGPT", opened.back() == L"https://chatgpt.com/?q=c%2B%2B%20%26%20%C3%BC%231 ");
+    model.setQuery(L"why is the sky blue?");
+    check("a question is for ChatGPT first", titles() == List{L"Ask ChatGPT \u201Cwhy is the sky blue?\u201D", L"Search Google for \u201Cwhy is the sky blue?\u201D"});
     model.setQuery(L" ");
     check("a space changes nothing", titles() == List{L"Plan"});
     model.setPages({page(L"http://wiki.example.com/a", L"Wiki")});
@@ -213,7 +223,7 @@ static void checkPages() {
     model.setApps({app(L"Line"), app(L"Slideshow Editor")});
     open({window(1, L"Notes", L"Plan"), window(2, L"Chrome", L"Weather Berlin")}, tabs(2, {L"Weather Berlin", L"Release list 9", L"Reading: linear algebra"}));
     model.setQuery(L"lin");
-    check("clear matches, apps, sites, the rest, and the search last", titles() == List{L"Reading: linear algebra", L"Line", L"Linear", L"Inbox \u2013 Linear", L"Feed | LinkedIn", L"Weather Berlin", search + L"lin\u201D"}
+    check("clear matches, apps, sites, the rest, and the search last", titles() == withWeb({L"Reading: linear algebra", L"Line", L"Linear", L"Inbox \u2013 Linear", L"Feed | LinkedIn", L"Weather Berlin"}, L"lin")
         && sections() == List{L"1Applications", L"2Web", L"5Other Matches"});
     model.select(3);
     model.closeSelected();
@@ -227,7 +237,7 @@ static void checkPages() {
     model.onBeep = [] {};
     open({window(2, L"Chrome", L"Linear")}, tabs(2, {L"Linear", L"Docs"}));
     model.setQuery(L"linear");
-    check("a page that's open is only listed as its tab", titles() == List{L"Linear", search + L"linear\u201D"});
+    check("a page that's open is only listed as its tab", titles() == withWeb({L"Linear"}, L"linear"));
     model.setPages({page(L"http://localhost:3000/", L"Docs")});
     model.setQuery(L"local");
     check("but it is if the tab isn't found", titles()[0] == L"Docs" && model.results()[0].kind == Row::Kind::Page);
@@ -237,7 +247,7 @@ static void checkPages() {
     open({window(1, L"Calendar", L"Team offsite"), window(2, L"Spotify", L"Spotify Premium")});
     check("an app before a window found by a typo", first(L"calc") == L"Calculator" && titles()[1] == L"Team offsite" && sections() == List{L"0Applications", L"1Other Matches"});
     check("without one, the typo finds it", first(L"calndar") == L"Team offsite");
-    check("a page before letters scattered through a title", first(L"mpi") == L"MPI for Physics" && titles() == List{L"MPI for Physics", L"Spotify Premium", L"Explorer", search + L"mpi\u201D"});
+    check("a page before letters scattered through a title", first(L"mpi") == L"MPI for Physics" && titles() == withWeb({L"MPI for Physics", L"Spotify Premium", L"Explorer"}, L"mpi"));
     model.setApps({app(L"Preview"), app(L"Shopify"), app(L"Creator")});
     open({window(1, L"Visual Studio Code", L"README"), window(2, L"Cursor", L"webshop"), window(3, L"Chrome", L"Pull requests")});
     check("what's open stays first if it fits too", first(L"pr") == L"Pull requests" && first(L"vsc") == L"README" && first(L"shop") == L"webshop" && first(L"cr") == L"webshop");

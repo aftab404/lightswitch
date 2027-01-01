@@ -579,7 +579,8 @@ static std::wstring trimmed(const std::wstring& text) {
     return start == std::wstring::npos ? L"" : text.substr(start, end - start + 1);
 }
 
-/// The page at the query if that's an address, and the likeliest pages visited before. The search is always the last one.
+/// The page at the query if that's an address, and the likeliest pages visited before. A Google search and a question to ChatGPT
+/// are always the last ones.
 Model::Web Model::webRows(const std::set<std::wstring>& openTitles) const {
     Web web;
     const std::wstring text = trimmed(query_);
@@ -614,7 +615,11 @@ Model::Web Model::webRows(const std::set<std::wstring>& openTitles) const {
         if (c < 0x80 && isalnum(c)) encoded += wchar_t(c);
         else encoded += {L'%', L"0123456789ABCDEF"[c >> 4], L"0123456789ABCDEF"[c & 15]};
     }
-    web.others.emplace_back(L"https://www.google.com/search?q=" + encoded, L"Search Google", L"Search Google for \u201C" + text + L"\u201D");
+    const Row google(L"https://www.google.com/search?q=" + encoded, L"Search Google", L"Search Google for \u201C" + text + L"\u201D");
+    const Row chatGPT(L"https://chatgpt.com/?q=" + encoded, L"Ask ChatGPT", L"Ask ChatGPT \u201C" + text + L"\u201D");
+    const bool isQuestion = text.ends_with(L'?');
+    web.others.push_back(isQuestion ? chatGPT : google);
+    web.others.push_back(isQuestion ? google : chatGPT);
     return web;
 }
 
