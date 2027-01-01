@@ -15,15 +15,15 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.3.1</string>
+	<string>1.4</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
-	<key>NSAppDataUsageDescription</key>
-	<string>Lightswitch reads your browser's history so it can find the websites you visit. It never leaves your Mac.</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppDataUsageDescription</key>
+	<string>Lightswitch reads your browser's history so it can find the websites you visit. It never leaves your Mac.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Lightswitch reads the tabs open in your browser so you can search them, switch to one or close it.</string>
 	<key>NSHighResolutionCapable</key>
