@@ -140,7 +140,7 @@ enum BrowserHistory {
         var found: [(url: URL, title: String, score: Double, lastVisit: Date)] = []
         var status = sqlite3_step(statement)
         while status == SQLITE_ROW {
-            if let text = sqlite3_column_text(statement, 0).map({ String(cString: $0) }), let url = Web.url(text), !isGoogleSearch(url) {
+            if let text = sqlite3_column_text(statement, 0).map({ String(cString: $0) }), let url = Web.url(text), !isSearch(url) {
                 let title = sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? ""
                 let visits = Double(sqlite3_column_int64(statement, 2)), typed = Double(sqlite3_column_int64(statement, 3))
                 let lastVisit = Date(timeIntervalSince1970: Double(sqlite3_column_int64(statement, 4)) / 1_000_000 - epoch)
@@ -168,9 +168,11 @@ enum BrowserHistory {
         return pages
     }
 
-    /// What was searched for before can be searched for again, and would crowd out the pages.
-    private static func isGoogleSearch(_ url: URL) -> Bool {
-        url.path == "/search" && PageAddress(url.absoluteString).domain.hasPrefix("google.")
+    /// What was searched for before can be searched for again, and would crowd out the pages. Opening a question to ChatGPT
+    /// would ask it again.
+    private static func isSearch(_ url: URL) -> Bool {
+        let domain = PageAddress(url.absoluteString).domain
+        return url.path == "/search" && domain.hasPrefix("google.") || domain == "chatgpt.com" && url.query?.contains("q=") == true
     }
 
     // MARK: Removing

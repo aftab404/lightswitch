@@ -71,12 +71,12 @@ final class SwitcherModel: ObservableObject {
             badge = "Open"
         }
 
-        /// A web page, or a search on one for `text`, to open in the browser.
-        init(page: URL, name: String, searchingFor text: String? = nil, icon: NSImage?) {
+        /// A web page to open in the browser, or a search on one, whose `title` also says what for.
+        init(page: URL, name: String, title: String? = nil, icon: NSImage?) {
             target = .page(page, name: name, browser: nil)
             id = page.absoluteString
-            title = text.map { "\(name) for “\($0)”" } ?? name
-            subtitle = text == nil ? PageAddress(id).text : PageAddress(id).domain
+            self.title = title ?? name
+            subtitle = title == nil ? PageAddress(id).text : PageAddress(id).domain
             self.icon = icon
             badge = nil
         }

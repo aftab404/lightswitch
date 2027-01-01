@@ -1,11 +1,11 @@
 import AppKit
 
-/// What a search offers on the web, below what's open: the pages visited most, and a Google search. Lightswitch only makes
-/// the addresses. A page opens in the browser it was visited in, and the others in the default one.
+/// What a search offers on the web, below what's open: the pages visited most, a Google search and a question to
+/// ChatGPT. Lightswitch only makes the addresses. A page opens in the browser it was visited in, and the others in the default one.
 enum Web {
     /// The page at `query` if that's an address, and the `limit` likeliest of `pages`. `sites` are the ones whose address
-    /// starts with what was typed, and `exact` the others that have it at the start of a word. The search is always the last
-    /// of the rest. `visited` are the pages with the ones that are open, which aren't offered.
+    /// starts with what was typed, and `exact` the others that have it at the start of a word. The search and the question
+    /// are always the last of the rest. `visited` are the pages with the ones that are open, which aren't offered.
     static func rows(for query: String, in pages: [BrowserHistory.Page], visited all: [BrowserHistory.Page]? = nil, limit: Int)
         -> (sites: [SwitcherModel.Result], exact: [SwitcherModel.Result], others: [SwitcherModel.Result]) {
         let text = query.trimmingCharacters(in: .whitespaces)
@@ -28,10 +28,12 @@ enum Web {
         }
         // Everything but letters and digits: URLQueryItem leaves "+" as it is, which would search for "c  " instead of "c++".
         let encoded = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        let search = SwitcherModel.Result(page: URL(string: "https://www.google.com/search?q=" + encoded)!,
-                                          name: "Search Google", searchingFor: text, icon: icon)
+        let google = SwitcherModel.Result(page: URL(string: "https://www.google.com/search?q=" + encoded)!,
+                                          name: "Search Google", title: "Search Google for “\(text)”", icon: icon)
+        let chatGPT = SwitcherModel.Result(page: URL(string: "https://chatgpt.com/?q=" + encoded)!,
+                                           name: "Ask ChatGPT", title: "Ask ChatGPT “\(text)”", icon: icon)
         return ((typed.map { [$0] } ?? []) + rows(visited.filter(\.startsAddress)), rows(visited.filter { !$0.startsAddress && $0.isExact }),
-                rows(visited.filter { !$0.startsAddress && !$0.isExact }) + [search])
+                rows(visited.filter { !$0.startsAddress && !$0.isExact }) + (text.hasSuffix("?") ? [chatGPT, google] : [google, chatGPT]))
     }
 
     /// Browsers leave characters like "[" and "|" in addresses. `URL(string:)` encodes those, and then every "%" in the same

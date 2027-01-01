@@ -169,7 +169,7 @@ enum Demo {
             if still.showsPanel {
                 await openPanel()
                 if !still.query.isEmpty { searchEditor?.insertText(still.query, replacementRange: NSRange(location: NSNotFound, length: 0)) }
-                if still.selectsLastApp { for _ in 1...2 { press(#selector(NSResponder.moveUp(_:))) } } // past the Google search
+                if still.selectsLastApp { for _ in 1...3 { press(#selector(NSResponder.moveUp(_:))) } } // past ChatGPT and the Google search
                 card = CGRect(x: still.card.x, y: still.card.y, width: Layout.width, height: model.height)
             }
             await pause(1) // the glass settles
