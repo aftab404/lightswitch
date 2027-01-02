@@ -52,6 +52,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         model.pins = Pin.saved
         model.onPinsChange = { Pin.save($0) }
         model.onPermissionNotice = { [weak self] notice in self?.act(on: notice) }
+        model.onSuggest = { [weak self] engine, text in
+            // Nothing's sent anymore once the panel has closed.
+            self?.panel.isVisible == true ? await engine.suggestions(for: text) : []
+        }
         registerHotKey()
         WindowList.startTrackingRecency()
         InstalledApps.onUpdate = { [weak self] in
@@ -514,7 +518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         About.showPanel()
     }
 
-    /// Only ever when the user chooses it: Lightswitch makes no other network requests.
+    /// Only ever when the user chooses it. Lightswitch's only other network requests are for `Web.Engine.suggestions(for:)`.
     @objc private func checkForUpdates() {
         Updates.check()
     }

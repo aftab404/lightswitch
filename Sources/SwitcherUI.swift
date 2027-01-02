@@ -44,6 +44,8 @@ final class SwitcherModel: ObservableObject {
         var isPinned = false
         /// Whether it's the search on the web, which shows the keys for where else to search.
         var isSearch = false
+        /// Whether it's one of the searches listed once Google or YouTube was chosen. They only differ in what's searched for.
+        var isSuggestion = false
 
         init(_ item: WindowItem) {
             target = .window(item)
@@ -135,6 +137,7 @@ final class SwitcherModel: ObservableObject {
             selectionMovedByUser = true
             pendingPick = nil
             pendingMoves = 0
+            fetchSuggestions()
             refilter()
         }
     }
@@ -382,7 +385,7 @@ final class SwitcherModel: ObservableObject {
     }
 
     func move(_ delta: Int) {
-        guard isListed else {
+        guard isListed || engine != nil else {
             pendingPick = nil
             pendingMoves += delta
             return
@@ -419,12 +422,57 @@ final class SwitcherModel: ObservableObject {
     }
 
     private func open(_ engine: Web.Engine) {
-        onOpenPage(engine.page(for: query.trimmingCharacters(in: .whitespaces)), nil)
+        onOpenPage(engine.page(for: text.trimmingCharacters(in: .whitespaces)), nil)
+    }
+
+    /// What's in the field: what was typed, or the suggestion that's selected, to go on from. The list stays the one for what
+    /// was typed until that's edited.
+    var text: String {
+        get { engine != nil && selection > 0 && results.indices.contains(selection) ? results[selection].title : query }
+        set {
+            if engine != nil { selection = 0 } // it can be edited back to what was typed
+            query = newValue
+        }
     }
 
     private func setEngine(_ engine: Web.Engine?) {
         self.engine = engine
         refilter()
+    }
+
+    /// What Google or YouTube suggests for what's typed, which goes to Google for that. So it's only called once one of the two
+    /// was chosen. Without the app, as in tests, nothing is sent.
+    var onSuggest: (Web.Engine, String) async -> [String] = { _, _ in [] }
+    /// The latest ones. They stay while the next ones are on their way, so the panel doesn't shrink with every letter.
+    private var suggestions: [String] = []
+    private var fetchingSuggestions: Task<Void, Never>?
+
+    private func fetchSuggestions() {
+        fetchingSuggestions?.cancel()
+        let text = query.trimmingCharacters(in: .whitespaces)
+        guard let engine, engine != .chatGPT, !text.isEmpty else { return suggestions = [] }
+        fetchingSuggestions = Task { [weak self] in
+            // Not for every letter when typing quickly.
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let found = await self?.onSuggest(engine, text) else { return }
+            // They don't change under a selected one, or Return could search for another.
+            guard let self, !Task.isCancelled, self.selection == 0 else { return }
+            self.suggestions = found
+            self.refilter()
+        }
+    }
+
+    /// What's typed, which is what Return searches for, and then the suggestions. Nothing until there are any.
+    private func suggestionRows(on engine: Web.Engine) -> [Result] {
+        let text = query.trimmingCharacters(in: .whitespaces)
+        var listed: Set = [text.lowercased()]
+        let others = suggestions.filter { listed.insert($0.lowercased()).inserted }.prefix(Layout.maxVisibleRows - 1)
+        guard !others.isEmpty else { return [] }
+        return ([(text, engine.action)] + others.map { ($0, $0) }).map { text, name in
+            var row = Result(page: engine.page(for: text), name: name, title: text, icon: nil)
+            row.isSuggestion = true
+            return row
+        }
     }
 
     func window(of tab: BrowserTab) -> WindowItem? {
@@ -505,7 +553,7 @@ final class SwitcherModel: ObservableObject {
 
     /// `isLate` if the key was pressed earlier.
     private func pickIfReady(isLate: Bool = true) {
-        guard let number = pendingPick, isListed else { return }
+        guard let number = pendingPick, isListed || engine != nil else { return }
         let index = number == 0 ? selection : number - 1
         // What was typed can still be in a tab, or an address.
         if number == 0, results.isEmpty, !unreadBrowsers.isEmpty { return }
@@ -832,7 +880,7 @@ final class SwitcherModel: ObservableObject {
         case #selector(NSResponder.insertBacktab(_:)):
             move(-1)
         case #selector(NSResponder.insertNewline(_:)):
-            if let engine { open(engine) } else { pick(0) }
+            if let engine, results.isEmpty { open(engine) } else { pick(0) }
         case #selector(NSResponder.cancelOperation(_:)):
             // Like Spotlight: first Esc clears the query, second one closes. Or goes back to the list, if it isn't there.
             if !query.isEmpty { query = "" } else if engine != nil { setEngine(nil) } else { onCancel() }
@@ -846,8 +894,8 @@ final class SwitcherModel: ObservableObject {
     }
 
     private func refilter() {
-        guard engine == nil else {
-            (results, sectionTitles, selection) = ([], [:], 0)
+        if let engine {
+            (results, sectionTitles, selection) = (suggestionRows(on: engine), [:], 0)
             return onHeightChange(height)
         }
         let terms = Fuzzy.terms(query)
@@ -1459,7 +1507,7 @@ struct SwitcherView: View {
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
-                SearchField(text: $model.query, name: model.prompt, onCommand: model.handle)
+                SearchField(text: $model.text, name: model.prompt, onCommand: model.handle)
                     .overlay(alignment: .leading) {
                         // Drawn by SwiftUI rather than the field: it adapts to whatever is behind the glass, like
                         // the rows. The field's own placeholder can't, since vibrancy is off there (see SearchTextField).
@@ -1586,17 +1634,26 @@ struct ResultRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(nsImage: result.icon ?? NSWorkspace.shared.icon(for: .applicationBundle))
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 30, height: 30)
+            if result.isSuggestion {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
+                    .opacity(detailOpacity(0.55))
+                    .frame(width: 30, height: 30)
+            } else {
+                Image(nsImage: result.icon ?? NSWorkspace.shared.icon(for: .applicationBundle))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 30, height: 30)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(highlighted(result.title, hits: result.titleHits, size: 14))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(highlighted(result.subtitle, hits: result.subtitleHits, size: 11))
-                    .lineLimit(1)
-                    .opacity(detailOpacity(0.55))
+                if !result.isSuggestion {
+                    Text(highlighted(result.subtitle, hits: result.subtitleHits, size: 11))
+                        .lineLimit(1)
+                        .opacity(detailOpacity(0.55))
+                }
             }
             Spacer(minLength: 8)
             if result.isSearch {

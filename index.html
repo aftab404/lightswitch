@@ -474,7 +474,7 @@
             <div class="stat">4 MB<small>the whole download</small></div>
           </div>
           <h3>Light on your Mac</h3>
-          <p>A few thousand lines of Swift with zero dependencies. It sits in the menu bar at 0% CPU until you call it, and only goes online when you choose Check for Updates.</p>
+          <p>A few thousand lines of Swift with zero dependencies. It sits in the menu bar at 0% CPU until you call it, and only goes online to check for updates when you ask it to, and for suggestions while you search Google or YouTube in it.</p>
         </article>
         <article class="card">
           <div class="visual">
@@ -504,7 +504,7 @@
         </div>
         <div class="detail">
           <h4><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Private by design</h4>
-          <p>No accounts, no analytics, no tracking. Lightswitch itself never goes online unless you choose Check for Updates. Window titles are read locally, and so are the tabs and history of a browser, only once you attach it. None of it leaves your Mac.</p>
+          <p>No accounts, no analytics, no tracking. Window titles are read locally, and so are the tabs and history of a browser, only once you attach it. None of that leaves your Mac. Lightswitch only goes online when you choose Check for Updates, and on the Mac while you search Google or YouTube in the panel: what you type there goes to Google, for its suggestions.</p>
         </div>
         <div class="detail">
           <h4><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M3 12h3M18 12h3M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1"/><circle cx="12" cy="12" r="3.5"/></svg>Out of the way</h4>
@@ -614,8 +614,8 @@ cd lightswitch
         </details>
         <details>
           <summary>Can it open websites?</summary>
-          <p>On the Mac, yes. Type an address such as <code>youtube.com</code>, or a few letters of a site you visit, and it's listed under Web. The last row searches Google. Or press ⌘G for Google, ⌘Y for YouTube or ⌘C for ChatGPT at any time: with something typed they look for it there, and without, the panel searches there next. So hold ⌘, press Space, then Y, type and press Return. Windows, tabs and apps with a word that starts with what you typed still come first, and a tab that's open already isn't listed twice.</p>
-          <p>To find the sites you visit, click <span class="path">Attach</span> next to your browser, in the setup window or under <span class="path">Settings…</span>: Chrome, Edge, Brave, Vivaldi or Chromium. Lightswitch then looks through its history, as its address bar does, and opens a site in the browser you visited it in. The history stays on your Mac and is only kept in memory, nothing is sent while you type, and private windows are never in it. ⌘W removes a page from the suggestions until you visit it again, and leaves your browser's history alone. From macOS 27, macOS also has to allow it: in <span class="path">System Settings → Privacy &amp; Security → Files &amp; Folders</span>, click Lightswitch and turn on your browser.</p>
+          <p>On the Mac, yes. Type an address such as <code>youtube.com</code>, or a few letters of a site you visit, and it's listed under Web. The last row searches Google. Or press ⌘G for Google, ⌘Y for YouTube or ⌘C for ChatGPT at any time: with something typed they look for it there, and without, the panel searches there next. So hold ⌘, press Space, then Y, type and press Return. For Google and YouTube, suggestions are listed as you type: Tab or the arrow keys put one in the field, to search for with Return or to edit first. Windows, tabs and apps with a word that starts with what you typed still come first, and a tab that's open already isn't listed twice.</p>
+          <p>To find the sites you visit, click <span class="path">Attach</span> next to your browser, in the setup window or under <span class="path">Settings…</span>: Chrome, Edge, Brave, Vivaldi or Chromium. Lightswitch then looks through its history, as its address bar does, and opens a site in the browser you visited it in. The history stays on your Mac and is only kept in memory, and private windows are never in it. What you type is only sent anywhere while the panel searches Google or YouTube: to Google, for its suggestions. ⌘W removes a page from the list until you visit it again, and leaves your browser's history alone. From macOS 27, macOS also has to allow it: in <span class="path">System Settings → Privacy &amp; Security → Files &amp; Folders</span>, click Lightswitch and turn on your browser.</p>
         </details>
         <details>
           <summary>What's different on Windows?</summary>
@@ -651,7 +651,7 @@ cd lightswitch
         </details>
         <details>
           <summary>How do I update?</summary>
-          <p>Choose <span class="path">Check for Updates…</span> from the menu bar icon. Lightswitch then asks GitHub for its latest release: the only time it goes online, and never on its own. If there's a newer version, <span class="path">Download</span> gets it. Quit Lightswitch, open the disk image and drag Lightswitch into Applications, replacing the old copy. As with the first install, confirm the new version with Open Anyway, then allow access again in the welcome window. On Windows, choose it from the icon in the taskbar's corner and run the installer it downloads: it replaces the old version and keeps your settings and pins.</p>
+          <p>Choose <span class="path">Check for Updates…</span> from the menu bar icon. Lightswitch then asks GitHub for its latest release. It never does that on its own. If there's a newer version, <span class="path">Download</span> gets it. Quit Lightswitch, open the disk image and drag Lightswitch into Applications, replacing the old copy. As with the first install, confirm the new version with Open Anyway, then allow access again in the welcome window. On Windows, choose it from the icon in the taskbar's corner and run the installer it downloads: it replaces the old version and keeps your settings and pins.</p>
         </details>
         <details>
           <summary>Why do I have to allow access again after updating?</summary>

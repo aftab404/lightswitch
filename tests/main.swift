@@ -382,6 +382,44 @@ MainActor.assumeIsolated {
     check("and then closes", isCancelled, false); _ = model.handle(esc); check("the panel", isCancelled, true)
     _ = press("g", "g", 5); check("so does Backspace", [model.handle(backspace), model.engine == nil, titles(model).count == 2], [true, true, true]); check("which is the field's otherwise", model.handle(backspace), false)
     _ = press("y", "y", 16); model.prepareForShow(currentApp: nil); check("the panel always opens with the list", model.engine == nil, true)
+
+    // Suggestions, which are made up here
+    let down = #selector(NSResponder.moveDown(_:))
+    var asked: [String] = [], isSlow = false
+    let suggested = ["lofi": ["Lofi", "lofi girl", "lofi music", "lofi girl"], "lofi m": ["lofi mix"], "a": (1...10).map { "a\($0)" }]
+    model.onSuggest = { engine, text in
+        asked.append("\(engine.name) \(text)")
+        if isSlow { try? await Task.sleep(for: .milliseconds(500)) }
+        return suggested[text] ?? []
+    }
+    @MainActor func wait(_ seconds: TimeInterval = 0.4) { RunLoop.main.run(until: Date() + seconds) }
+    /// The panel searching YouTube for `text`, with its suggestions there.
+    @MainActor func youTube(_ text: String, windows: Bool = true) {
+        (asked, searched) = ([], []); model.prepareForShow(currentApp: nil); if windows { model.items = [notes] }
+        _ = press("y", "y", 16); model.query = text; wait()
+    }
+    model.items = [notes]; model.query = "lofi"; wait(); model.query = ""; _ = press("c", "c", 8); model.query = "lofi"; wait(); check("nothing's asked for the list or ChatGPT", asked, [])
+    youTube("  "); check("or before something's typed", asked, [])
+    youTube("lofi"); check("what's typed comes first, and nothing twice", titles(model), ["lofi", "lofi girl", "lofi music"]); check("asked once", asked, ["YouTube lofi"])
+    check("VoiceOver doesn't repeat what's typed", model.results.map(\.spokenLabel), ["Search YouTube", "lofi girl", "lofi music"])
+    _ = model.handle(enter); check("Return searches for what's typed", searched, ["https://www.youtube.com/results?search_query=lofi"])
+    _ = model.handle(down); _ = model.handle(enter); check("or for the one selected", searched.last, "https://www.youtube.com/results?search_query=lofi%20girl")
+    _ = press("3", "3", 20); check("⌘3 for the third", searched.last, "https://www.youtube.com/results?search_query=lofi%20music")
+    model.items = [notes, window("Inbox", pid: 101, app: "Mail")]; check("windows that arrive leave the selection", [selected(model)] + titles(model), ["lofi music", "lofi", "lofi girl", "lofi music"])
+    youTube("lofi"); model.query = "lofi m"; check("they stay until the next ones are there", titles(model), ["lofi m", "Lofi", "lofi girl", "lofi music"]); wait(); check("which take their place", titles(model), ["lofi m", "lofi mix"])
+    youTube("lofi"); model.query = "lofi m"; _ = model.handle(down); wait(); check("but not under one that's selected", [selected(model)] + titles(model), ["Lofi", "lofi m", "Lofi", "lofi girl", "lofi music"])
+    youTube("lofi"); model.query = "xyz"; wait(); check("without any the list is gone", titles(model), []); _ = model.handle(enter); check("and Return still searches", searched, ["https://www.youtube.com/results?search_query=xyz"])
+    asked = []; for text in ["l", "lo", "lof", "lofi"] { model.query = text; wait(0) }; wait(); check("typing quickly asks once", asked, ["YouTube lofi"])
+    youTube("lofi", windows: false); _ = model.handle(down); _ = model.handle(enter); check("the arrows work before the windows are there", searched, ["https://www.youtube.com/results?search_query=lofi%20girl"])
+    youTube("lofi"); _ = model.handle(#selector(NSResponder.insertTab(_:))); wait(); check("Tab puts one in the field, and the list stays", [model.text, model.query] + asked + titles(model), ["lofi girl", "lofi", "YouTube lofi", "lofi", "lofi girl", "lofi music"]); _ = press("g", "g", 5); check("where ⌘G takes it from", searched, ["https://www.google.com/search?q=lofi%20girl"])
+    model.text = "lofi girl 2"; check("it can be edited", selected(model), "lofi girl 2"); wait(); check("which asks again", asked, ["YouTube lofi", "YouTube lofi girl 2"])
+    youTube("lofi "); check("a space at the end stays", model.text, "lofi "); _ = model.handle(down); model.text = "lofi "; check("also when it's edited back", [model.text, selected(model)], ["lofi ", "lofi"])
+    youTube("a"); check("no more than fit", model.results.count, Layout.maxVisibleRows)
+    isSlow = true; youTube(""); model.query = "lofi"; wait(0.3); _ = model.handle(esc); wait(0.6); check("an answer that comes after Esc is dropped", [asked, titles(model)], [["YouTube lofi"], []])
+    model.query = "lofi"; wait(0.3); model.prepareForShow(currentApp: nil); model.items = [notes]; wait(0.6); check("or after the panel opens again", titles(model), ["Plan"]); isSlow = false; model.onSuggest = { _, _ in [] }
+    for (answer, list) in [(#"["lo",["lofi","東京 & co"],[],{"a":[[512]]}]"#, ["lofi", "東京 & co"]), (#"["2+2",["= 4","2+2=5"]]"#, ["2+2=5"]), (#"["",[]]"#, []), ("[]", []), (#"{"a":1}"#, []), (#"["a",[1,"b"]]"#, []), ("<html>", []), ("", [])] {
+        check("the answer \(answer)", Web.Engine.suggestions(in: Data(answer.utf8)), list)
+    }
     searched = []; model.query = "lofi"; panel.focusSearchField(); RunLoop.main.run(until: Date() + 0.1); (panel.firstResponder as? NSText)?.selectAll(nil)
     _ = press("c", "c", 8); check("⌘C copies what's selected instead", [(panel.firstResponder as? NSText)?.selectedRange.length ?? 0, searched.count], [4, 0])
 

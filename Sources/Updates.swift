@@ -31,7 +31,8 @@ struct Version: Comparable, CustomStringConvertible {
 }
 
 /// Check for Updates…: asks GitHub for the latest release and offers it if it's newer than this copy.
-/// This is the only network request Lightswitch makes, and only when the user chooses the menu item; it never checks on its own.
+/// Only when the user chooses the menu item; it never checks on its own. Lightswitch's only other network requests are for
+/// `Web.Engine.suggestions(for:)`.
 @MainActor
 enum Updates {
     static let latestReleaseAPI = URL(string: "https://api.github.com/repos/aftab404/lightswitch/releases/latest")!
