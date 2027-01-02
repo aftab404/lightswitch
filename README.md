@@ -26,7 +26,7 @@ You only do this once per version. Lightswitch then opens its welcome window, wh
 
 ### Windows
 
-**[Download LightswitchSetup.exe](https://github.com/aftab404/lightswitch/releases/download/windows-v1.3.3/LightswitchSetup.exe)** (Windows 10 or later). Open it and click Install; it needs no administrator rights. It isn't signed yet, so Windows may show a warning first: click **More info**, then **Run anyway**.
+**[Download LightswitchSetup.exe](https://github.com/aftab404/lightswitch/releases/download/windows-v1.4/LightswitchSetup.exe)** (Windows 10 or later). Open it and click Install; it needs no administrator rights. It isn't signed yet, so Windows may show a warning first: click **More info**, then **Run anyway**.
 
 ## Build from source
 
