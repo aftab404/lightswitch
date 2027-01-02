@@ -28,6 +28,12 @@ static void showDemo() {
         app->key = app->name = name, app->detail = L"App", app->searchText = fuzzy::Text(chars::decode(name));
         apps.push_back(app);
     }
+    Pages visited;
+    for (const auto& [url, title, score] : std::initializer_list<std::tuple<const wchar_t*, const wchar_t*, double>>{
+             {L"https://calendar.example.com/", L"Team calendar", 9}, {L"https://webshop.example.com/", L"Webshop", 7}, {L"https://www.youtube.com/", L"YouTube", 20},
+             {L"https://linear.app/acme/inbox", L"Inbox \u2013 Linear", 12}, {L"https://linear.app/", L"Linear", 6}, {L"https://en.wikipedia.org/wiki/Light_switch", L"Light switch - Wikipedia", 4}})
+        visited.push_back(std::make_shared<Page>(url, title, score));
+    model.setPages(visited);
     model.setApps(apps);
     model.setTabs(samples[0].app, tabs);
     model.setItems(windows);

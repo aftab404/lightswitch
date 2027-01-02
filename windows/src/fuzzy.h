@@ -34,8 +34,11 @@ struct Text {
 
     Text() = default;
     explicit Text(std::u32string_view characters);
-    /// Just the first `length` characters.
-    Text first(size_t length) const;
+    /// Just the characters from `from` up to `to`.
+    Text part(size_t from, size_t to) const;
+    /// Whether a word starts at `j`, also after a quote, "#" or emoji. Any letter of a script without capitals can start one:
+    /// Chinese, Japanese and Thai have no spaces between words, and Korean often doesn't.
+    bool startsWord(int j) const;
 };
 
 /// The shortest term `typoMatch` tries. In shorter ones a single changed letter makes another word.

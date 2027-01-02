@@ -9,7 +9,7 @@ HINSTANCE instance;
 
 static constexpr UINT runMessage = WM_APP + 1, trayMessage = WM_APP + 2;
 static UINT showMessage, taskbarMessage;
-enum Timer : UINT_PTR { shortcutTimer = 1, holdTimer, watchTimer, tabTimer };
+enum Timer : UINT_PTR { shortcutTimer = 1, holdTimer, watchTimer, tabTimer, unreadTimer };
 
 static HWND mainWindow;
 static Model model;
@@ -64,6 +64,9 @@ static void showSwitcher() {
     unreadBrowsers = tabs::refresh(openedWith);
     model.setApps(apps::launchable(openedWith));
     apps::refreshIfStale();
+    model.setPages(history::pages());
+    history::refresh();
+    browsers::findIcons();
     // Browsers usually answer in a moment. The list waits for that, so it comes up with their windows already split into tabs
     // instead of rearranging itself just after.
     isHolding = true;
@@ -71,6 +74,7 @@ static void showSwitcher() {
     else SetTimer(mainWindow, holdTimer, 100, nullptr);
     model.setUnreadBrowsers(unreadBrowsers);
     SetTimer(mainWindow, watchTimer, 100, nullptr);
+    SetTimer(mainWindow, unreadTimer, 2000, nullptr);
 #endif
     panel::show();
     setup::switcherDidOpen();
@@ -86,6 +90,7 @@ static void watchWindows() {
         if (!windows::isListed(hwnd)) model.windowClosed(item.hwnd);
         else model.setMinimized(item.hwnd, IsIconic(hwnd));
     }
+    if (model.items().size() < items.size()) model.setApps(apps::launchable(model.items())); // to open one that quit again
     std::erase_if(closingSince, [](const auto& entry) {
         if (GetTickCount64() - entry.second < 700) return false;
         model.closeEnded(entry.first); // so it can be tried again
@@ -139,6 +144,13 @@ static void setUpModel() {
         apps::open(opened);
         panel::hide(false);
     };
+    model.onOpenPage = [](const std::wstring& url, const std::wstring& browser) {
+        recordCurrentTab();
+        panel::fadeOut();
+        if (!browsers::open(url, browser)) beep();
+        panel::hide(false);
+    };
+    model.onRemovePage = history::remove;
     // The panel stays open while windows and tabs close or minimize, so several can be done in a row.
     model.onCloseWindow = [](const Window& window) {
         if (windows::close(HWND(window.hwnd))) {
@@ -179,17 +191,21 @@ static void setUpModel() {
     panel::onHide = [] {
         KillTimer(mainWindow, watchTimer);
         KillTimer(mainWindow, holdTimer);
+        KillTimer(mainWindow, unreadTimer);
         isHolding = false;
     };
+    history::onUpdate = [] { if (panel::isVisible()) model.setPages(history::pages()); };
     apps::onIcon = panel::invalidate;
     apps::onUpdate = [] {
         // A list read while the panel is open, which opening it starts when it's old.
-        if (panel::isVisible()) return model.setApps(apps::launchable(openedWith));
+        if (panel::isVisible()) return model.setApps(apps::launchable(isHolding ? openedWith : model.items()));
         static bool isWarm;
         if (std::exchange(isWarm, true)) return;
         // Just after starting: gets the icons and the browsers' tab strips once, so they're there when the panel opens.
         const std::vector<Window> open = windows::list();
-        for (const Window& window : open) apps::icon(window.app, MulDiv(30, int(GetDpiForSystem()), 96));
+        const int size = MulDiv(30, int(GetDpiForSystem()), 96);
+        for (const Window& window : open) apps::icon(window.app, size);
+        apps::icon(browsers::iconKey(L""), size);
         tabs::refresh(open);
     };
     tabs::onUpdate = [](const std::wstring& app, std::optional<Tabs> tabs) {
@@ -328,6 +344,12 @@ static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM
     case WM_TIMER:
         if (wParam == holdTimer) showHeldWindows();
         if (wParam == watchTimer) watchWindows();
+        if (wParam == unreadTimer) { // a browser that hangs: what waits for its tabs goes ahead without them
+            KillTimer(hwnd, unreadTimer);
+            unreadBrowsers.clear();
+            showHeldWindows();
+            model.setUnreadBrowsers({});
+        }
         if (wParam == tabTimer) finishSwitching();
         if (wParam == shortcutTimer && registerShortcut()) {
             KillTimer(hwnd, shortcutTimer);
@@ -403,8 +425,11 @@ int WINAPI wWinMain(HINSTANCE its, HINSTANCE, LPWSTR arguments, int) {
     setUpModel();
     addTrayIcon();
 #ifndef DEMO
+    browsers::carryOver(settings::isWelcomed());
     windows::startTracking();
     apps::refreshIfStale();
+    history::refresh();
+    browsers::findIcons();
     settings::syncStartup();
 #endif
     if (!registerShortcut()) waitForShortcut();

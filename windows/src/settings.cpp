@@ -77,8 +77,6 @@ void setShortcut(const Shortcut& shortcut) {
     setNumber(L"ShortcutKey", shortcut.key);
     setNumber(L"ShortcutModifiers", shortcut.modifiers);
 }
-bool searchesTabs() { return !number(L"BrowserTabsOff"); }
-void setSearchesTabs(bool on) { setNumber(L"BrowserTabsOff", !on); }
 bool isWelcomed() { return number(L"Welcomed"); }
 void setWelcomed() { setNumber(L"Welcomed", 1); }
 
@@ -120,6 +118,28 @@ void setPins(const std::vector<Pin>& pins) {
     }
     if (pins.empty()) RegDeleteKeyValueW(HKEY_CURRENT_USER, settingsKey, L"Pins");
     else write(settingsKey, L"Pins", REG_MULTI_SZ, text);
+}
+
+// MARK: Removed pages
+
+static constexpr wchar_t removedKey[] = L"Software\\Lightswitch\\RemovedWebsites";
+
+std::map<std::wstring, double> removedPages() {
+    std::map<std::wstring, double> removed;
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, removedKey, 0, KEY_READ, &key)) return removed;
+    wchar_t name[128];
+    ULONGLONG time = 0;
+    for (DWORD i = 0, length = 128, type = 0, size = sizeof time; !RegEnumValueW(key, i, name, &length, nullptr, &type, reinterpret_cast<BYTE*>(&time), &size);
+         i++, length = 128, size = sizeof time)
+        if (type == REG_QWORD) removed[name] = double(time);
+    RegCloseKey(key);
+    return removed;
+}
+
+void addRemovedPage(const std::wstring& fingerprint, double time) {
+    const ULONGLONG value = ULONGLONG(time) + 1; // not before a visit in the same second
+    RegSetKeyValueW(HKEY_CURRENT_USER, removedKey, fingerprint.c_str(), REG_QWORD, &value, sizeof value);
 }
 
 // MARK: Starting with Windows

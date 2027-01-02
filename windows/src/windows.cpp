@@ -132,7 +132,7 @@ static void recordVisit() {
     window.hwnd = uintptr_t(hwnd);
     setApp(window);
     VisitHistory::Visit visit{window.hwnd, {}};
-    const bool isBrowser = tabs::isBrowser(window);
+    const bool isBrowser = tabs::isRead(window);
     if (isBrowser) visit.tab = VisitedTab{titleOf(hwnd), L""};
     if (isBrowser && visit.tab->title.empty()) visit.tab.reset();
     history.record(std::move(visit));

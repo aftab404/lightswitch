@@ -258,6 +258,7 @@ static Icon readIcon(const std::wstring& source, int size) {
 }
 
 const Icon* icon(const std::wstring& key, int size) {
+    if (key.empty()) return nullptr; // a browser that isn't found (yet): with no name, it'd be the icon of the apps folder
     static std::map<std::wstring, Icon> icons;
     static int iconSize;
     if (size != iconSize) icons.clear(); // a screen with another scale

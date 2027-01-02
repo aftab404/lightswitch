@@ -4,7 +4,7 @@
 // An "app" here is a key: the path of its .exe in lower case, or a Store app's ID. On the Mac that's a process, but on
 // Windows one app can be several processes, and one process can show the windows of several apps.
 #pragma once
-#include "fuzzy.h"
+#include "web.h"
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -94,11 +94,13 @@ struct Pin {
 };
 
 struct Row {
-    enum class Kind { Window, Tab, App };
+    enum class Kind { Window, Tab, App, Page };
     Kind kind;
     Window window;
     TabPtr tab;
     AppPtr app;
+    /// For a page: its address, and the browser it opens in, or nothing for the default one.
+    std::wstring url, browser;
     std::wstring id, title, subtitle, badge;
     /// The characters the query matched, as code points.
     std::set<int> titleHits, subtitleHits;
@@ -107,11 +109,17 @@ struct Row {
     explicit Row(const Window& window);
     Row(TabPtr tab, std::wstring badge);
     explicit Row(AppPtr app);
+    explicit Row(const web::Match& match);
+    /// A page to open, or with a `title`, a search on one. `name` is what it does without what's searched for.
+    Row(std::wstring url, std::wstring name, std::wstring title = L"");
 
-    /// The app whose windows it's among; empty for an app to open.
+    /// The app whose windows it's among; empty for an app to open, and a page.
     std::wstring appKey() const;
     /// What a screen reader calls the row.
     std::wstring spokenLabel() const;
+
+private:
+    std::wstring spokenName;
 };
 
 /// A callback that does nothing until it's set.
@@ -125,6 +133,9 @@ public:
     Callback<const Window&> onConfirm;
     Callback<const Tab&> onSwitchToTab;
     Callback<const App&> onOpen;
+    /// A page's address, and the browser it was visited in, or nothing.
+    Callback<const std::wstring&, const std::wstring&> onOpenPage;
+    Callback<const std::wstring&> onRemovePage;
     Callback<const Window&> onCloseWindow;
     Callback<const Tab&> onCloseTab;
     /// Quit and minimize all of an app's windows.
@@ -141,20 +152,19 @@ public:
     const std::vector<Window>& items() const { return items_; }
     const std::vector<Pin>& pins() const { return pins_; }
     int selection() const { return selection_; }
-    /// Where the apps start in `results`, or -1.
-    int firstAppIndex() const { return firstAppIndex_; }
+    /// What's above the rows of `results` that start a section.
+    const std::map<int, std::wstring>& sectionTitles() const { return sectionTitles_; }
     /// Changes when the list is another one that has to start from the top.
     int listID() const { return listID_; }
-    bool hasTabs() const { return !tabs_.empty(); }
     /// The number a row shows, or 0. Pinned rows always do, except while searching, when they're in other places.
     int numberOfRow(int index, bool showsAll) const;
-    /// Shown and announced in place of the list when the query matches nothing.
-    std::wstring noMatches() const;
 
     void prepareForShow();
     void setQuery(const std::wstring& query);
     void setItems(std::vector<Window> items);
     void setApps(std::vector<AppPtr> apps);
+    /// The pages visited most, to offer when the query matches them.
+    void setPages(Pages pages);
     void setTabs(const std::wstring& app, Tabs tabs);
     void setPins(std::vector<Pin> pins);
     /// Apps whose tabs are still being read. A tab pinned in one can't be found yet.
@@ -189,11 +199,13 @@ public:
 private:
     std::wstring query_;
     std::vector<Row> results_;
-    int firstAppIndex_ = -1, selection_ = 0, listID_ = 0;
+    std::map<int, std::wstring> sectionTitles_;
+    int selection_ = 0, listID_ = 0;
     std::vector<Window> items_;
     /// Whether they're in. There can be none.
     bool hasItems_ = false;
     std::vector<AppPtr> apps_;
+    Pages pages_;
     /// The tabs of each browser that could be read. They're listed in place of that browser's windows.
     std::map<std::wstring, Tabs> tabs_;
     std::vector<Pin> pins_;
@@ -232,7 +244,12 @@ private:
     void placePins();
     void unpinClosed(const std::wstring& rowID);
     void pickIfReady();
+    void confirmIfReady();
     void refilter();
+    struct Web;
+    struct Candidate;
+    Web webRows(const std::set<std::wstring>& openTitles) const;
+    void arrangeSections(const std::vector<std::u32string>& terms, std::vector<Candidate> candidates, bool hasExactApp, Web web);
 };
 
 /// Where you've been, most recent first: windows, and in browser windows the tabs you were on, so a window can come up
