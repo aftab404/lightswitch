@@ -172,7 +172,8 @@ enum BrowserHistory {
     /// would ask it again.
     private static func isSearch(_ url: URL) -> Bool {
         let domain = PageAddress(url.absoluteString).domain
-        return url.path == "/search" && domain.hasPrefix("google.") || domain == "chatgpt.com" && url.query?.contains("q=") == true
+        return url.path == "/search" && domain.hasPrefix("google.") || url.path == "/results" && domain == "youtube.com"
+            || domain == "chatgpt.com" && url.query?.contains("q=") == true
     }
 
     // MARK: Removing

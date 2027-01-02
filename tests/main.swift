@@ -47,7 +47,7 @@ let file = history([
     ("https://linear.app/acme/inbox", "Inbox – Linear", 300, 0, 1, 0), ("https://linear.app/", "Linear", 20, 3, 2, 0), ("https://linear.app/acme/issue/WEB-1", "WEB-1 Fix the cart", 5, 0, 1, 0),
     ("https://www.linkedin.com/feed/", "Feed | LinkedIn", 40, 5, 200, 0),
     ("https://mail.google.com/mail/u/0/#inbox", "Inbox (3) - Gmail", 80, 0, 1, 0), ("https://mail.google.com/mail/u/0/#inbox/a", "Inbox (3) - Gmail", 5, 0, 1, 0),
-    ("https://www.google.com/search?q=lofi", "lofi - Google Search", 9, 0, 1, 0), ("https://chatgpt.com/?q=lofi%3F", "ChatGPT", 9, 9, 1, 0),
+    ("https://www.google.com/search?q=lofi", "lofi - Google Search", 9, 0, 1, 0), ("https://chatgpt.com/?q=lofi%3F", "ChatGPT", 9, 9, 1, 0), ("https://www.youtube.com/results?search_query=lofi", "lofi - YouTube", 9, 0, 1, 0),
     ("http://localhost:3000/cart", "webshop", 30, 2, 1, 0), ("https://example.com/just-now", "Just now", 1, 0, 1, 0),
     ("https://example.com/once", "Once, long ago", 1, 0, 60, 0), ("https://example.com/redirect", "Redirect", 90, 0, 1, 1), ("chrome://settings/", "Settings", 90, 9, 1, 0),
     ("https://docs.example.com/%C3%BCbersicht", "Übersicht", 10, 0, 5, 0), ("https://example.com/untitled", "", 10, 0, 5, 0),
@@ -139,25 +139,26 @@ MainActor.assumeIsolated {
     model.prepareForShow(currentApp: nil); model.pages = pages
     model.query = "lin"; check("nothing of the web before the windows are there", titles(), [])
     model.unreadBrowsers = [900]; model.items = [window]; check("nor before the tabs are", titles(), [])
-    model.unreadBrowsers = []; check("then pages and a search", titles(), ["Linear", "Inbox – Linear", "WEB-1 Fix the cart", "Feed | LinkedIn", "Search Google for “lin”", "Ask ChatGPT “lin”"])
+    model.unreadBrowsers = []; check("then pages and a search", titles(), ["Linear", "Inbox – Linear", "WEB-1 Fix the cart", "Feed | LinkedIn", "Search Google for “lin”", "Search YouTube for “lin”", "Ask ChatGPT “lin”"])
     check("under a title of their own", model.sectionTitles, [0: "Web"])
 
     model.apps = [InstalledApp(url: URL(fileURLWithPath: "/Applications/Linear.app"), path: "/Applications/Linear.app", name: "Linear", searchText: Array("Linear"))]
     model.items = [window, WindowItem(id: "w1", pid: 900, appName: "Google Chrome", title: "Linear", element: window.element, isMinimized: false, isAppHidden: false)]
     model.setTabs(BrowserTab.samples(pid: 900, browserName: "Google Chrome", icon: nil, windowOrder: 0, tabs: [("Linear", "https://linear.app/")], active: 1), of: 900)
     check("what's open first, then apps, then the web without what's open", model.results.map { "\($0.title) \($0.badge ?? "")" },
-          ["Linear ", "Linear Open", "Inbox – Linear ", "WEB-1 Fix the cart ", "Feed | LinkedIn ", "Search Google for “lin” ", "Ask ChatGPT “lin” "])
+          ["Linear ", "Linear Open", "Inbox – Linear ", "WEB-1 Fix the cart ", "Feed | LinkedIn ", "Search Google for “lin” ", "Search YouTube for “lin” ", "Ask ChatGPT “lin” "])
     check("in sections", model.sectionTitles, [1: "Applications", 2: "Web"])
 
     model.move(1); model.move(1); model.items = model.items
     check("windows arriving again leave the selection", model.results[model.selection].title, "Inbox – Linear")
     _ = model.handle(enter); check("Return opens it", opened.last, "https://linear.app/acme/inbox")
     model.query = "web.dev"; _ = model.handle(enter); check("an address opens", [model.results[0].title, opened.last], ["Open web.dev", "https://web.dev"])
-    model.query = "youtube.com"; check("and is listed once", titles(), ["Open youtube.com", "lofi beats - YouTube", "jazz - YouTube", "Search Google for “youtube.com”", "Ask ChatGPT “youtube.com”"])
+    model.query = "youtube.com"; check("and is listed once", titles(), ["Open youtube.com", "lofi beats - YouTube", "jazz - YouTube", "Search Google for “youtube.com”", "Search YouTube for “youtube.com”", "Ask ChatGPT “youtube.com”"])
     model.query = "c++ & ü#1"; _ = model.handle(enter); check("anything else is searched for", opened.last, google + "c%2B%2B%20%26%20%C3%BC%231")
-    check("VoiceOver doesn't repeat what's typed", model.results.suffix(2).map(\.spokenLabel), ["Search Google", "Ask ChatGPT"])
+    check("VoiceOver doesn't repeat what's typed", model.results.suffix(3).map(\.spokenLabel), ["Search Google", "Search YouTube", "Ask ChatGPT"])
     model.move(-1); _ = model.handle(enter); check("↑ and Return ask ChatGPT", opened.last, "https://chatgpt.com/?q=c%2B%2B%20%26%20%C3%BC%231")
-    model.query = "why is the sky blue?"; check("a question is for ChatGPT first", titles(), ["Ask ChatGPT “why is the sky blue?”", "Search Google for “why is the sky blue?”"])
+    model.query = "lofi beats"; model.move(-1); model.move(-1); _ = model.handle(enter); check("↑ twice searches YouTube", opened.last, "https://www.youtube.com/results?search_query=lofi%20beats")
+    model.query = "why is the sky blue?"; check("a question is for ChatGPT first", titles(), ["Ask ChatGPT “why is the sky blue?”", "Search Google for “why is the sky blue?”", "Search YouTube for “why is the sky blue?”"])
     model.query = " "; check("a space changes nothing", titles(), ["Q4 roadmap", "Linear"])
     model.query = ""; check("nor is the web there before something's typed", titles(), ["Q4 roadmap", "Linear"])
     // Sites that start with what was typed come before windows, tabs and apps that only have its letters somewhere.
@@ -167,15 +168,15 @@ MainActor.assumeIsolated {
     model.setTabs(BrowserTab.samples(pid: 900, browserName: "Google Chrome", icon: nil, windowOrder: 0, tabs: [("Weather Berlin", "https://weather.example.com/"), ("Release list 9", "https://example.com/r"), ("Reading: linear algebra", "https://example.com/m")], active: 1), of: 900)
     model.query = "lin"
     check("clear matches, then apps, then sites, then the rest, with the search last", titles(),
-          ["Reading: linear algebra", "Line", "Linear", "Inbox – Linear", "WEB-1 Fix the cart", "Feed | LinkedIn", "Weather Berlin", "Search Google for “lin”", "Ask ChatGPT “lin”"])
+          ["Reading: linear algebra", "Line", "Linear", "Inbox – Linear", "WEB-1 Fix the cart", "Feed | LinkedIn", "Weather Berlin", "Search Google for “lin”", "Search YouTube for “lin”", "Ask ChatGPT “lin”"])
     check("in sections", model.sectionTitles, [1: "Applications", 2: "Web", 6: "Other Matches"])
-    model.query = "berl"; check("without such a site, as before", titles(), ["Weather Berlin", "Search Google for “berl”", "Ask ChatGPT “berl”"])
+    model.query = "berl"; check("without such a site, as before", titles(), ["Weather Berlin", "Search Google for “berl”", "Search YouTube for “berl”", "Ask ChatGPT “berl”"])
     model.query = "linear algebra"; check("every term has to be clear", titles().first, "Reading: linear algebra")
     var removed: [String] = []; model.onRemovePage = { removed.append($0.absoluteString) }
     model.query = "lin"; model.selection = 3; model.closeSelected()
     check("⌘W removes a page and selects the next", [removed, [model.results[model.selection].title]], [["https://linear.app/acme/inbox"], ["WEB-1 Fix the cart"]])
     model.query = "linear"; check("it's gone from other searches too", titles().contains("Inbox – Linear"), false)
-    model.pages = []; model.query = "yt lofi"; check("without history, only the search", titles(), ["Search Google for “yt lofi”", "Ask ChatGPT “yt lofi”"])
+    model.pages = []; model.query = "yt lofi"; check("without history, only the search", titles(), ["Search Google for “yt lofi”", "Search YouTube for “yt lofi”", "Ask ChatGPT “yt lofi”"])
 }
 
 // MARK: Whatever is pressed, and whenever it arrives
@@ -203,22 +204,22 @@ MainActor.assumeIsolated {
 
     // What comes first
     var model = opened([window("Team offsite", app: "Calendar")], apps: [app("Calculator")], query: "calc")
-    check("an app that has what was typed, before a window found by a typo", titles(model), ["Calculator", "Team offsite", "Search Google for “calc”", "Ask ChatGPT “calc”"])
+    check("an app that has what was typed, before a window found by a typo", titles(model), ["Calculator", "Team offsite", "Search Google for “calc”", "Search YouTube for “calc”", "Ask ChatGPT “calc”"])
     check("which is under Other Matches", model.sectionTitles, [0: "Applications", 1: "Other Matches"])
     model.query = "calndar"; check("without one, the typo finds it as before", titles(model).first, "Team offsite")
     // Its letters are in "Calendar Calendar" and "Google Calendar Google Chrome" without a typo.
-    check("or by its letters, picked from the title and the app's name", titles(opened([window("Calendar", app: "Calendar")], apps: [app("Calculator")], query: "calc")), ["Calculator", "Calendar", "Search Google for “calc”", "Ask ChatGPT “calc”"])
+    check("or by its letters, picked from the title and the app's name", titles(opened([window("Calendar", app: "Calendar")], apps: [app("Calculator")], query: "calc")), ["Calculator", "Calendar", "Search Google for “calc”", "Search YouTube for “calc”", "Ask ChatGPT “calc”"])
     check("in a tab too", titles(opened([window("Google Calendar - Week")], tabs([("Google Calendar - Week", "https://calendar.google.com/")]), apps: [app("Calculator")], query: "calc")).first, "Calculator")
     let music = window("Spotify Premium", pid: 100, app: "Spotify"), mpi = visited("https://www.example.org/institutes", "MPI for Physics")
     model = opened([music], pages: [mpi, visited("https://compiler.example.com/", "Explorer")], query: "mpi")
-    check("a page that has what was typed comes before letters scattered through a window's title", titles(model), ["MPI for Physics", "Spotify Premium", "Explorer", "Search Google for “mpi”", "Ask ChatGPT “mpi”"])
+    check("a page that has what was typed comes before letters scattered through a window's title", titles(model), ["MPI for Physics", "Spotify Premium", "Explorer", "Search Google for “mpi”", "Search YouTube for “mpi”", "Ask ChatGPT “mpi”"])
     check("under Web", model.sectionTitles, [0: "Web", 1: "Other Matches"])
-    check("without such a page, the window is first as before", titles(opened([music], query: "mpi")), ["Spotify Premium", "Search Google for “mpi”", "Ask ChatGPT “mpi”"])
-    check("and before one found by a typo", titles(opened([window("Team offsite", app: "Calendar")], pages: [visited("https://www.example.org/c", "Calculator")], query: "calc")), ["Calculator", "Team offsite", "Search Google for “calc”", "Ask ChatGPT “calc”"])
+    check("without such a page, the window is first as before", titles(opened([music], query: "mpi")), ["Spotify Premium", "Search Google for “mpi”", "Search YouTube for “mpi”", "Ask ChatGPT “mpi”"])
+    check("and before one found by a typo", titles(opened([window("Team offsite", app: "Calendar")], pages: [visited("https://www.example.org/c", "Calculator")], query: "calc")), ["Calculator", "Team offsite", "Search Google for “calc”", "Search YouTube for “calc”", "Ask ChatGPT “calc”"])
     model = opened([window("Meeting notes for the product launch in April", app: "Notes")], pages: [mpi], query: "mpi")
     check("or letters from words far apart, which aren't initials", titles(model).first, "MPI for Physics")
     model = opened([window("Shrimpie recipe", pid: 101, app: "Notes"), music], pages: [visited("https://mpi-forum.example.org/", "Forum"), mpi, visited("https://compiler.example.com/", "Explorer")], query: "mpi")
-    check("below a site and an open window that have it, too", titles(model), ["Forum", "Shrimpie recipe", "MPI for Physics", "Spotify Premium", "Explorer", "Search Google for “mpi”", "Ask ChatGPT “mpi”"])
+    check("below a site and an open window that have it, too", titles(model), ["Forum", "Shrimpie recipe", "MPI for Physics", "Spotify Premium", "Explorer", "Search Google for “mpi”", "Search YouTube for “mpi”", "Ask ChatGPT “mpi”"])
     let explorers = (1...5).map { page(URL(string: "https://compiler.example.com/\($0)")!, "Explorer \($0)", 50) }
     check("and it's listed even if five others that have the letters are visited more", titles(opened([music], pages: explorers + [mpi], query: "mpi")).first, "MPI for Physics")
     check("also if only its address has the word, after its domain has the letters", titles(opened([music], pages: [visited("https://compiler.example.com/docs/mpi", "Docs")], query: "mpi")).first, "Docs")
@@ -247,16 +248,16 @@ MainActor.assumeIsolated {
     check("but not to one that only has a slash more after the “?”", titles(opened([window("Tab")], tabs([("Tab", "https://example.com/?to=https://shop.example.com/")]), query: "https://example.com/?to=https://shop.example.com")).first,
           "Open https://example.com/?to=https://shop.example.com")
     check("a typo comes last, under Other Matches too", titles(opened([window("Mops to buy", pid: 100, app: "Notes")], apps: [app("Email Apps")], pages: [visited("https://maps.example.com/", "Maps")], query: "maps")),
-          ["Maps", "Email Apps", "Mops to buy", "Search Google for “maps”", "Ask ChatGPT “maps”"])
+          ["Maps", "Email Apps", "Mops to buy", "Search Google for “maps”", "Search YouTube for “maps”", "Ask ChatGPT “maps”"])
     check("a site only visited over http opens that way while it's open too", opened([notes, window("Status")], tabs([("Status", "http://router.example.com/status")]), pages: [visited("http://router.example.com/status", "Status")], query: "router.example.com/login").results[0].id,
           "http://router.example.com/login")
     let heights = tabs([("CSS tips", "https://blog.example.com/line-heights")])
     check("but a word of its path doesn't come before a website", titles(opened([window("CSS tips")], heights, pages: [linear], query: "lin")).first, "Linear")
     for (title, url, page) in [("Plan", "https://docs.example.com/d/1?tab=a#h1", "https://docs.example.com/d/1?tab=a"), ("Inbox (3) - Gmail", "https://mail.google.com/mail/u/0/#inbox/b", "https://mail.google.com/mail/u/0/#inbox")] {
-        check("a page that's open at another place in it isn't listed", titles(opened([window(title)], tabs([(title, url)]), pages: [visited(page, title)], query: title)), [title, "Search Google for “\(title)”", "Ask ChatGPT “\(title)”"])
+        check("a page that's open at another place in it isn't listed", titles(opened([window(title)], tabs([(title, url)]), pages: [visited(page, title)], query: title)), [title, "Search Google for “\(title)”", "Search YouTube for “\(title)”", "Ask ChatGPT “\(title)”"])
     }
     model = opened([notes], pages: pages, query: "youtube.com/watch")
-    check("pages that differ after the “?” are listed below the address", titles(model), ["Open youtube.com/watch", "lofi beats - YouTube", "jazz - YouTube", "Search Google for “youtube.com/watch”", "Ask ChatGPT “youtube.com/watch”"])
+    check("pages that differ after the “?” are listed below the address", titles(model), ["Open youtube.com/watch", "lofi beats - YouTube", "jazz - YouTube", "Search Google for “youtube.com/watch”", "Search YouTube for “youtube.com/watch”", "Ask ChatGPT “youtube.com/watch”"])
     check("an invisible space that was pasted along changes nothing", titles(opened([notes], query: "\u{200B}plan")).first, "Plan")
     check("VoiceOver tells a page from an app", opened([notes], pages: [linear], query: "linear").results[0].spokenLabel, "Open Linear, linear.app")
     model = opened([window("Tab1e")], tabs((1...200).map { ("Tab\($0)e", "https://example.com/\($0)") }))
@@ -290,7 +291,7 @@ MainActor.assumeIsolated {
     model.prepareForShow(currentApp: nil); model.appPath = { _ in "/Applications/Notes.app" }; model.pins = [Pin(app: "/Applications/Notes.app", appName: "Notes")]
     model.apps = [app("Maps")]; model.items = [notes]; model.windowClosed(notes)
     check("with every window closed, what's pinned stays", titles(model), ["Notes"])
-    model.query = "maps"; check("there's still a search", titles(model), ["Maps", "Search Google for “maps”", "Ask ChatGPT “maps”"])
+    model.query = "maps"; check("there's still a search", titles(model), ["Maps", "Search Google for “maps”", "Search YouTube for “maps”", "Ask ChatGPT “maps”"])
     model.move(1); check("↓ works", model.selection, 1); model.move(-1); _ = model.handle(enter); check("and so does Return", went.last, "Maps")
     var closed: [String] = []
     model = SwitcherModel(); model.onCloseWindow = { closed.append($0.title) }
@@ -357,7 +358,7 @@ MainActor.assumeIsolated {
     let next = selected(model); model.pages = []
     check("and the selection stays when more arrives", [delta.title, next, selected(model)], ["Delta", "Bravo", "Bravo"])
     model.appQuit(900); model.tabClosed(delta, leaving: letters("Alpha", "Bravo"), windows: [chrome, plan]); model.query = "bravo"
-    check("a browser that quit has no tabs, whatever arrives after", titles(model), ["Search Google for “bravo”", "Ask ChatGPT “bravo”"])
+    check("a browser that quit has no tabs, whatever arrives after", titles(model), ["Search Google for “bravo”", "Search YouTube for “bravo”", "Ask ChatGPT “bravo”"])
 
     // Keyboards
     model = opened([notes, window("Inbox", pid: 101, app: "Mail")]); closed = []; model.onCloseWindow = { closed.append($0.title) }
