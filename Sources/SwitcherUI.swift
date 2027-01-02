@@ -42,6 +42,8 @@ final class SwitcherModel: ObservableObject {
         var titleHits: Set<Int> = []
         var subtitleHits: Set<Int> = []
         var isPinned = false
+        /// Whether it's the search on the web, which shows the keys for where else to search.
+        var isSearch = false
 
         init(_ item: WindowItem) {
             target = .window(item)
@@ -268,6 +270,7 @@ final class SwitcherModel: ObservableObject {
         pendingMoves = 0
         appPaths = [:]
         permissionNotice = Accessibility.notice
+        engine = nil
         query = ""
         tabs = [:]
         tabWindowRows = [:]
@@ -399,6 +402,29 @@ final class SwitcherModel: ObservableObject {
         case .app(let app): onOpen(app)
         case .page(let url, _, let browser): onOpenPage(url, browser)
         }
+    }
+
+    /// Where what's typed next is looked for, instead of in the list. Set with nothing typed yet, as in ⌘Space and then Y with
+    /// ⌘ still down.
+    @Published private(set) var engine: Web.Engine?
+    /// What VoiceOver calls the field.
+    var prompt: String { engine?.action ?? SearchField.prompt }
+
+    /// ⌘G, ⌘Y and ⌘C: looks for what's typed there, or if that's still to come, for that. Also before the list has loaded.
+    func search(_ engine: Web.Engine) {
+        pendingPick = nil
+        guard query.allSatisfy(\.isWhitespace) else { return open(engine) }
+        setEngine(engine)
+        if NSWorkspace.shared.isVoiceOverEnabled { onAnnounce(prompt) }
+    }
+
+    private func open(_ engine: Web.Engine) {
+        onOpenPage(engine.page(for: query.trimmingCharacters(in: .whitespaces)), nil)
+    }
+
+    private func setEngine(_ engine: Web.Engine?) {
+        self.engine = engine
+        refilter()
     }
 
     func window(of tab: BrowserTab) -> WindowItem? {
@@ -806,10 +832,13 @@ final class SwitcherModel: ObservableObject {
         case #selector(NSResponder.insertBacktab(_:)):
             move(-1)
         case #selector(NSResponder.insertNewline(_:)):
-            pick(0)
+            if let engine { open(engine) } else { pick(0) }
         case #selector(NSResponder.cancelOperation(_:)):
-            // Like Spotlight: first Esc clears the query, second one closes.
-            if query.isEmpty { onCancel() } else { query = "" }
+            // Like Spotlight: first Esc clears the query, second one closes. Or goes back to the list, if it isn't there.
+            if !query.isEmpty { query = "" } else if engine != nil { setEngine(nil) } else { onCancel() }
+        case #selector(NSResponder.deleteBackward(_:)) where engine != nil && query.isEmpty:
+            // Holding it down to clear what's typed doesn't go on to the list.
+            if NSApp.currentEvent.map({ $0.type == .keyDown && $0.isARepeat }) != true { setEngine(nil) }
         default:
             return false
         }
@@ -817,6 +846,10 @@ final class SwitcherModel: ObservableObject {
     }
 
     private func refilter() {
+        guard engine == nil else {
+            (results, sectionTitles, selection) = ([], [:], 0)
+            return onHeightChange(height)
+        }
         let terms = Fuzzy.terms(query)
         let pinnedIDs = Set(pinnedRows.map(\.id))
 
@@ -1286,8 +1319,8 @@ final class SwitcherPanel: NSPanel {
                                      kVK_ANSI_8, kVK_ANSI_9]
 
     // There's no main menu in an agent app, so wire up the usual text editing shortcuts here, ⌘J and ⌘K to move down and
-    // up as in Vim, ⌘1 to ⌘9 to go to a row, and ⌘P, ⌘W, ⌘M, ⌘H and ⌘Q for the selected one. Taking ⌘Q here also means it
-    // can never quit Lightswitch itself.
+    // up as in Vim, ⌘1 to ⌘9 to go to a row, ⌘P, ⌘W, ⌘M, ⌘H and ⌘Q for the selected one, and ⌘G, ⌘Y and ⌘C to search the web.
+    // Taking ⌘Q here also means it can never quit Lightswitch itself.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
         // With ⌘, which has Russian, Greek or Arabic keyboards type Latin letters.
@@ -1302,6 +1335,9 @@ final class SwitcherPanel: NSPanel {
             case "h": model.hideSelected
             case "q": model.quitSelected
             case "p": model.togglePin
+            // With something selected, ⌘C copies it.
+            case _ where key != "c" || (firstResponder as? NSText)?.selectedRange.length ?? 0 == 0:
+                Web.Engine(rawValue: key).map { engine in { [model] in model.search(engine) } }
             default: nil
             }
             if let command {
@@ -1410,16 +1446,25 @@ struct SwitcherView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                SearchField(text: $model.query, onCommand: model.handle)
+                if let engine = model.engine {
+                    Text(engine.name)
+                        .font(.system(size: 15, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(.primary.opacity(0.1)))
+                        .accessibilityHidden(true) // it's in the field's name
+                } else {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                SearchField(text: $model.query, name: model.prompt, onCommand: model.handle)
                     .overlay(alignment: .leading) {
                         // Drawn by SwiftUI rather than the field: it adapts to whatever is behind the glass, like
                         // the rows. The field's own placeholder can't, since vibrancy is off there (see SearchTextField).
                         if model.query.isEmpty {
-                            Text(SearchField.prompt)
+                            Text(model.engine?.verb ?? SearchField.prompt)
                                 .font(.system(size: 24))
                                 .foregroundStyle(.tertiary)
                                 .padding(.leading, 2) // where the field starts its text
@@ -1459,7 +1504,8 @@ struct SwitcherView: View {
                                 // The title goes with the section's first row, so scrolling to that row shows it too.
                                 VStack(spacing: 0) {
                                     if let title = model.sectionTitles[index] { sectionTitle(title) }
-                                    ResultRow(result: result, isSelected: index == model.selection, number: model.number(ofRow: index))
+                                    ResultRow(result: result, isSelected: index == model.selection, number: model.number(ofRow: index),
+                                              onSearch: model.search)
                                         .onTapGesture { choose(index) }
                                         .accessibilityAction { choose(index) }
                                 }
@@ -1476,7 +1522,7 @@ struct SwitcherView: View {
                     // A new list, scrolled to the top, on every show, for every search and when pinning moves a row. The
                     // old one can stay scrolled to where the selected row isn't: scrolling it is worked out from the rows
                     // it had before.
-                    .id("\(model.showCount) \(model.pinChanges) \(model.query)")
+                    .id("\(model.showCount) \(model.pinChanges) \(model.engine == nil) \(model.query)")
                 }
             }
         }
@@ -1529,6 +1575,7 @@ struct ResultRow: View {
     let result: SwitcherModel.Result
     let isSelected: Bool
     var number: Int?
+    var onSearch: (Web.Engine) -> Void = { _ in }
     @Environment(\.colorSchemeContrast) private var contrast
 
     /// How strong the second line and the badge are. On the selected row's colour, anything less than full strength can
@@ -1552,6 +1599,17 @@ struct ResultRow: View {
                     .opacity(detailOpacity(0.55))
             }
             Spacer(minLength: 8)
+            if result.isSearch {
+                ForEach(Web.Engine.allCases, id: \.self) { engine in
+                    Button { onSearch(engine) } label: {
+                        Text("⌘\(engine.rawValue.uppercased()) \(engine.name)")
+                            .font(.system(size: 12, weight: .medium))
+                            .opacity(detailOpacity(0.6))
+                            .fixedSize()
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
             if let badge = result.badge {
                 Text(badge)
                     .font(.system(size: 11, weight: .medium))
@@ -1582,6 +1640,11 @@ struct ResultRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(result.spokenLabel)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityActions {
+            if result.isSearch {
+                ForEach(Web.Engine.allCases, id: \.self) { engine in Button(engine.action) { onSearch(engine) } }
+            }
+        }
     }
 
     /// Bolds the characters the query matched.
@@ -1619,6 +1682,7 @@ struct SearchField: NSViewRepresentable {
     static let prompt = "Switch to window"
 
     @Binding var text: String
+    var name: String
     var onCommand: (Selector) -> Bool
 
     func makeNSView(context: Context) -> SearchTextField {
@@ -1630,7 +1694,6 @@ struct SearchField: NSViewRepresentable {
         field.cell?.wraps = false
         field.cell?.isScrollable = true
         field.cell?.usesSingleLineMode = true
-        field.setAccessibilityLabel(Self.prompt)
         field.delegate = context.coordinator
         return field
     }
@@ -1638,6 +1701,7 @@ struct SearchField: NSViewRepresentable {
     func updateNSView(_ field: SearchTextField, context: Context) {
         context.coordinator.parent = self
         if field.stringValue != text { field.stringValue = text }
+        field.setAccessibilityLabel(name)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }

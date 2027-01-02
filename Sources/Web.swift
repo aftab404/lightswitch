@@ -1,11 +1,11 @@
 import AppKit
 
-/// What a search offers on the web, below what's open: the pages visited most, searches on Google and YouTube and a
-/// question to ChatGPT. Lightswitch only makes the addresses. A page opens in the browser it was visited in, and the others in the default one.
+/// What a search offers on the web, below what's open: the pages visited most, and a search on Google, on
+/// YouTube or with ChatGPT. Lightswitch only makes the addresses. A page opens in the browser it was visited in, and the others in the default one.
 enum Web {
     /// The page at `query` if that's an address, and the `limit` likeliest of `pages`. `sites` are the ones whose address
-    /// starts with what was typed, and `exact` the others that have it at the start of a word. The searches and the
-    /// question are always the last of the rest. `visited` are the pages with the ones that are open, which aren't offered.
+    /// starts with what was typed, and `exact` the others that have it at the start of a word. The search is always
+    /// the last of the rest. `visited` are the pages with the ones that are open, which aren't offered.
     static func rows(for query: String, in pages: [BrowserHistory.Page], visited all: [BrowserHistory.Page]? = nil, limit: Int)
         -> (sites: [SwitcherModel.Result], exact: [SwitcherModel.Result], others: [SwitcherModel.Result]) {
         let text = query.trimmingCharacters(in: .whitespaces)
@@ -26,16 +26,41 @@ enum Web {
         func rows(_ matches: [BrowserHistory.Match]) -> [SwitcherModel.Result] {
             matches.map { .init($0.page, icon: $0.page.browser?.icon ?? icon, titleHits: $0.titleHits, subtitleHits: $0.addressHits) }
         }
-        // Everything but letters and digits: URLQueryItem leaves "+" as it is, which would search for "c  " instead of "c++".
-        let encoded = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        func search(_ address: String, _ name: String, _ title: String) -> SwitcherModel.Result {
-            .init(page: URL(string: address + encoded)!, name: name, title: "\(title) “\(text)”", icon: icon)
-        }
-        let google = search("https://www.google.com/search?q=", "Search Google", "Search Google for")
-        let youTube = search("https://www.youtube.com/results?search_query=", "Search YouTube", "Search YouTube for")
-        let chatGPT = search("https://chatgpt.com/?q=", "Ask ChatGPT", "Ask ChatGPT")
+        // What Return does. The row has the keys for all three.
+        let engine = text.hasSuffix("?") ? Engine.chatGPT : .google
+        var search = SwitcherModel.Result(page: engine.page(for: text), name: engine.action,
+                                          title: engine.action + (engine == .chatGPT ? " “\(text)”" : " for “\(text)”"), icon: icon)
+        search.isSearch = true
         return ((typed.map { [$0] } ?? []) + rows(visited.filter(\.startsAddress)), rows(visited.filter { !$0.startsAddress && $0.isExact }),
-                rows(visited.filter { !$0.startsAddress && !$0.isExact }) + (text.hasSuffix("?") ? [chatGPT, google, youTube] : [google, youTube, chatGPT]))
+                rows(visited.filter { !$0.startsAddress && !$0.isExact }) + [search])
+    }
+
+    /// Where to look for what was typed, each with a key that goes there with ⌘ at any time.
+    enum Engine: String, CaseIterable {
+        case google = "g", youTube = "y", chatGPT = "c"
+
+        var name: String {
+            switch self {
+            case .google: "Google"
+            case .youTube: "YouTube"
+            case .chatGPT: "ChatGPT"
+            }
+        }
+
+        var verb: String { self == .chatGPT ? "Ask" : "Search" }
+        var action: String { "\(verb) \(name)" }
+
+        /// The page with the results, or if there's nothing to look for, its start.
+        func page(for text: String) -> URL {
+            let (home, search) = switch self {
+            case .google: ("https://www.google.com/", "search?q=")
+            case .youTube: ("https://www.youtube.com/", "results?search_query=")
+            case .chatGPT: ("https://chatgpt.com/", "?q=")
+            }
+            // Everything but letters and digits: URLQueryItem leaves "+" as it is, which would search for "c  " instead of "c++".
+            let encoded = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+            return URL(string: text.isEmpty ? home : home + search + encoded)!
+        }
     }
 
     /// Browsers leave characters like "[" and "|" in addresses. `URL(string:)` encodes those, and then every "%" in the same
